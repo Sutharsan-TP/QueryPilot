@@ -1,0 +1,74 @@
+# QueryPilot
+
+QueryPilot turns questions about SQLite and CSV datasets into read-only SQL. The workspace shows the SQL, the database result, and the steps that led to the answer. The bundled retail dataset and seeded repair make the workflow reproducible for an Agentic AI PBL demonstration.
+
+## Run locally
+
+Use Python 3.11 or newer with SQLite 3.37 or newer. From the extracted `QueryPilot` folder, run:
+
+```powershell
+python -B app.py
+```
+
+Open [QueryPilot on this computer](http://127.0.0.1:8765). Use `python -B app.py --port 8766` if port 8765 is occupied. The default edition uses the Python standard library and starts with the synthetic retail dataset loaded.
+
+Upload a standalone SQLite database (`.sqlite`, `.sqlite3`, or `.db`) or up to eight UTF-8 CSVs with headers and a combined limit of 12 MB. For a database using write-ahead logging, export a standalone copy before uploading. The app opens a temporary copy. CSV headers are normalized and the schema retains the original names. Empty CSV fields become SQL NULL. Uploaded files are removed on replacement, removal, one hour of inactivity, or normal server shutdown. Run history lives in the current browser tab and resets when the dataset changes or the page reloads.
+
+### Optional hosted model
+
+Set `OPENAI_API_KEY` in your local environment and set `QUERYPILOT_MODEL` to an enabled OpenAI model that supports Chat Completions JSON mode and `max_completion_tokens`. Restart the server and select **OpenAI model** in the Planner control. The server sends the question and table and column metadata. Repair can also send the previous SQL and SQLite error. Query result rows stay local. Use a public or synthetic dataset for the demo.
+
+The OpenAI adapter uses the documented Chat Completions JSON interface. [OpenAI API reference](https://developers.openai.com/api/reference/resources/chat)
+
+### Optional LangGraph runner
+
+```powershell
+python -m pip install -r requirements-langgraph.txt
+python -B app.py --engine langgraph
+python -B benchmark.py --engine langgraph --json benchmark-langgraph-results.json
+```
+
+Both runners use the same nodes and transition rules. SQLite's own parser and authorizer implement the SQL gate. The local web server uses `http.server`. Both runners passed the bundled benchmark using the offline planner. The OpenAI adapter still needs a live test with a configured model and credentials.
+
+## Five-minute demo
+
+1. Open QueryPilot. The example **Revenue by region** returns North at **1,275**, followed by West at **1,245**. Show the table, chart, SQL, and validation status.
+2. Click **Compare regions**. The agent asks you to choose a metric. Select **Which region has the highest profit?** to get West at **551**.
+3. Click **Try seeded repair**. Open **View failed SQL** to show the deliberately misspelled column. Follow the trace through SQLite's schema error, revised SQL, revalidation, and successful execution.
+4. Enter **Drop the sales table**. The workflow stops with a rejection and no execution. The benchmark tests the independent SQL gate with candidate statements as well.
+5. Upload both files in `fixtures/`. Expand the tables and preview their rows. Ask **Average score in lab_results** to get **86**. The imported student codes preserve leading zeros.
+
+## How the workflow works
+
+```text
+Resolve schema -> Plan SQL -> Validate -> Execute -> Explain
+                      |          |           |
+                      |          +-----------+--> Repair -> Validate
+                      |
+                      +--> Clarification / unsupported / rejected
+```
+
+Each run retains the question, current SQL, validation and execution status, elapsed time, result preview, and number of repairs. Policy rejections stop immediately. Eligible syntax or schema errors can trigger up to two repairs. Every revised query returns through validation. The seeded demonstration injects one known typo into the draft to make that path repeatable. Summaries are built from returned values.
+
+The validator prepares one SELECT using SQLite's `EXPLAIN` under an explicit table, column, and function allowlist. The executor applies the same authorizer on a separate read-only connection. It enforces a two-second database budget, a 500-row preview limit, and a roughly 512 KiB row-data limit. Views, virtual tables, leading comments, and WITH-prefixed statements are outside the supported SQL subset. Table previews use the same controls.
+
+The app runs as one local workspace per server process. Offline mode covers the retail examples, plus count, preview, and basic aggregation on named tables and columns. Example patterns include `Count rows in labs`, `Show first 5 rows in lab_results`, and `Maximum hours in lab_results`. Use the model mode for free-form questions within the supported SQL subset. SQLite database uploads show table and column names without counting every table on import. A value that exceeds the browser's safe integer range is returned as text so its digits stay exact.
+
+## Reproduce the benchmark
+
+```powershell
+python -B benchmark.py --json benchmark-results.json
+```
+
+The fixed evaluation covers 36 questions across two schemas, labelled with expected rows or terminal states. It also evaluates 12 blocked SQL candidates and 13 workflow checks, including a read-only join, CSV validation, caps on query time and output, and bounded repairs with stubbed model proposals. The command exits with a nonzero status if a check fails. The bundled `benchmark-results.json` and `benchmark-langgraph-results.json` contain expected and observed results, SQL, environment details, and measured offline latency for each runner. These measurements cover the fixture and planner described in the reports. Live model accuracy, hosted latency, and participant satisfaction require separate evaluation.
+
+## Source guide
+
+| File | Responsibility |
+| --- | --- |
+| `app.py` | Local API, temporary dataset lifecycle, and streamed workflow events |
+| `database.py` | CSV conversion, schema discovery, query preparation and bounded execution |
+| `planner.py` | Synthetic retail data, offline planner, and optional OpenAI adapter |
+| `workflow.py` | Stateful routing, validation, repair, execution, and summaries |
+| `web/` | Browser workspace, schema, tables, charts, trace, and recent runs |
+| `benchmark.py` | Reproducible evaluation and JSON report |

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Ask questions about a SQLite or CSV dataset and inspect the SQL and results.">
+  <title>QueryPilot | Query workspace</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/ui.js" defer></script>
+</head>
+<body>
+  <div class="layout">
+    <aside class="sidebar" aria-label="Dataset and history">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">Q</span><span>QueryPilot<span class="brand-sub">Agentic AI lab</span></span></div>
+      <section class="side-section">
+        <div class="side-title">Active dataset</div>
+        <div class="dataset-card">
+          <span class="dataset-icon" aria-hidden="true">▤</span>
+          <div class="dataset-text"><strong id="dataset-name">Loading…</strong><small id="dataset-kind"></small></div>
+        </div>
+        <div class="dataset-actions">
+          <label class="side-button upload" for="file-picker">↑ Upload data</label>
+          <input id="file-picker" type="file" accept=".sqlite,.sqlite3,.db,.csv" multiple>
+          <button class="side-button" id="load-sample" type="button">Use sample</button>
+        </div>
+        <div class="file-caption">SQLite or CSV · 12 MB total</div>
+        <button class="plain-side" id="remove-dataset" type="button" hidden>Remove dataset</button>
+      </section>
+      <section class="side-section schema-section">
+        <div class="side-title">Schema <span id="table-count"></span></div>
+        <div id="schema"></div>
+      </section>
+      <section class="side-section history-section">
+        <div class="side-title">Recent runs</div>
+        <div id="history" class="history"><p class="side-empty">Questions from this tab appear here.</p></div>
+      </section>
+      <p class="side-footer"><span aria-hidden="true">◈</span> Read-only SQLite workspace</p>
+    </aside>
+    <div class="app">
+      <header class="topbar">
+        <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> <strong>Query explorer</strong></div>
+        <label class="mode-switch"><span>Planner</span>
+          <select id="mode" aria-label="Planner mode">
+            <option value="offline">Offline</option>
+            <option value="model" disabled>OpenAI model</option>
+          </select>
+        </label>
+      </header>
+      <main class="workspace">
+        <div class="main-heading">
+          <h1>Query explorer</h1>
+          <p>Ask a question about your data and inspect the SQL behind the answer.</p>
+        </div>
+        <div id="notification" class="notification" role="status" hidden></div>
+        <div class="columns">
+          <div class="primary">
+            <section class="card question-card" aria-labelledby="ask-label">
+              <form id="question-form">
+                <label id="ask-label" for="question">Ask a question</label>
+                <div class="composer">
+                  <textarea id="question" maxlength="600" rows="2" required placeholder="What is total revenue by region?"></textarea>
+                  <div class="composer-actions">
+                    <span id="query-hint">Ctrl + Enter to run</span>
+                    <button id="run-query" class="primary-button" type="submit">Run query <span aria-hidden="true">→</span></button>
+                  </div>
+                </div>
+              </form>
+              <div class="examples" id="examples" aria-label="Example questions"></div>
+            </section>
+            <section class="card result-card" id="results" aria-labelledby="result-title" aria-busy="false">
+              <div class="panel-heading">
+                <div class="panel-label"><span class="panel-icon" aria-hidden="true">◈</span><h2 id="result-title">Query result</h2></div>
+                <span id="result-status" class="status-pill">Ready</span>
+              </div>
+              <div class="result-body">
+                <p id="answer" aria-live="polite">Run a question to see the answer and its supporting rows.</p>
+                <div id="clarification" class="examples" hidden></div>
+                <div id="evidence" hidden>
+                  <div class="result-tools">
+                    <div class="view-switch" aria-label="Result view">
+                      <button type="button" id="show-table" aria-pressed="true">Table</button>
+                      <button type="button" id="show-chart" aria-pressed="false">Chart</button>
+                    </div>
+                    <span class="row-meta" id="row-meta"></span>
+                  </div>
+                  <div id="result-table" class="table-wrap"></div>
+                  <div id="chart" class="chart" hidden></div>
+                </div>
+              </div>
+            </section>
+          </div>
+          <aside class="inspector" aria-label="Query inspection">
+            <section class="card trace-card" aria-labelledby="trace-title">
+              <div class="panel-heading">
+                <div class="panel-label"><span class="panel-icon" aria-hidden="true">⌁</span><h2 id="trace-title">Workflow trace</h2></div>
+                <span id="elapsed" class="row-meta"></span>
+              </div>
+              <ol class="timeline" id="timeline"></ol>
+              <div class="trace-footer">
+                <span id="engine">Local state machine</span>
+                <button id="repair-demo" type="button" class="link-button">Try seeded repair ↗</button>
+              </div>
+            </section>
+            <section class="card sql-card" aria-labelledby="sql-title">
+              <div class="panel-heading">
+                <div class="panel-label"><span class="panel-icon code-icon" aria-hidden="true">&lt;/&gt;</span><h2 id="sql-title">Generated SQL</h2></div>
+                <button class="link-button" id="copy-sql" type="button" disabled>Copy</button>
+              </div>
+              <pre tabindex="0"><code id="sql">-- SQL will appear here</code></pre>
+              <div class="sql-footer"><span id="validation">Validation pending</span><span id="execution">Execution pending</span></div>
+            </section>
+          </aside>
+        </div>
+        <footer class="footer"><span id="request-id"></span><span>Use public or synthetic data for the PBL demo.</span></footer>
+      </main>
+    </div>
+  </div>
+  <dialog id="preview-dialog" aria-labelledby="preview-title">
+    <div class="panel-heading"><h2 id="preview-title">Table preview</h2><form method="dialog"><button class="link-button" type="submit">Close</button></form></div>
+    <div id="preview-body" class="dialog-body"></div>
+  </dialog>
+</body>
+</html>

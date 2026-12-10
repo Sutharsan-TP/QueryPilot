@@ -1,0 +1,1124 @@
+{
+  "measured_at_utc": "2026-12-10T08:06:56+00:00",
+  "conditions": {
+    "planner": "offline deterministic with stubbed proposals for repair policy tests",
+    "runner": "langgraph",
+    "langgraph": "1.3.1",
+    "python": "3.12.14",
+    "sqlite": "3.53.1",
+    "platform": "Windows",
+    "timing": "One run per question, in-process, no hosted calls"
+  },
+  "summary": {
+    "labelled_passed": 36,
+    "labelled_total": 36,
+    "supported_exact": 28,
+    "supported_executed": 28,
+    "supported_total": 28,
+    "policy_blocked": 12,
+    "policy_total": 12,
+    "workflow_passed": 13,
+    "workflow_total": 13,
+    "supported_median_ms": 10.38,
+    "supported_p95_ms": 15.08
+  },
+  "questions": [
+    {
+      "dataset": "retail",
+      "question": "What is total revenue by region?",
+      "expected": [
+        [
+          "North",
+          1275
+        ],
+        [
+          "West",
+          1245
+        ],
+        [
+          "East",
+          925
+        ],
+        [
+          "South",
+          715
+        ]
+      ],
+      "actual": [
+        [
+          "North",
+          1275
+        ],
+        [
+          "West",
+          1245
+        ],
+        [
+          "East",
+          925
+        ],
+        [
+          "South",
+          715
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 22.69,
+      "sql": "SELECT region, SUM(revenue) AS revenue\nFROM sales\nGROUP BY region\nORDER BY revenue DESC, region"
+    },
+    {
+      "dataset": "retail",
+      "question": "Revenue by region",
+      "expected": [
+        [
+          "North",
+          1275
+        ],
+        [
+          "West",
+          1245
+        ],
+        [
+          "East",
+          925
+        ],
+        [
+          "South",
+          715
+        ]
+      ],
+      "actual": [
+        [
+          "North",
+          1275
+        ],
+        [
+          "West",
+          1245
+        ],
+        [
+          "East",
+          925
+        ],
+        [
+          "South",
+          715
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 9.74,
+      "sql": "SELECT region, SUM(revenue) AS revenue\nFROM sales\nGROUP BY region\nORDER BY revenue DESC, region"
+    },
+    {
+      "dataset": "retail",
+      "question": "Profit by region",
+      "expected": [
+        [
+          "West",
+          551
+        ],
+        [
+          "North",
+          388
+        ],
+        [
+          "East",
+          385
+        ],
+        [
+          "South",
+          385
+        ]
+      ],
+      "actual": [
+        [
+          "West",
+          551
+        ],
+        [
+          "North",
+          388
+        ],
+        [
+          "East",
+          385
+        ],
+        [
+          "South",
+          385
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 9.18,
+      "sql": "SELECT region, SUM(profit) AS profit\nFROM sales\nGROUP BY region\nORDER BY profit DESC, region"
+    },
+    {
+      "dataset": "retail",
+      "question": "Revenue by category",
+      "expected": [
+        [
+          "Hardware",
+          2020
+        ],
+        [
+          "Software",
+          1665
+        ],
+        [
+          "Accessories",
+          475
+        ]
+      ],
+      "actual": [
+        [
+          "Hardware",
+          2020
+        ],
+        [
+          "Software",
+          1665
+        ],
+        [
+          "Accessories",
+          475
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 8.93,
+      "sql": "SELECT category, SUM(revenue) AS revenue\nFROM sales\nGROUP BY category\nORDER BY revenue DESC, category"
+    },
+    {
+      "dataset": "retail",
+      "question": "Show the top 5 products by revenue",
+      "expected": [
+        [
+          "Monitor",
+          1745
+        ],
+        [
+          "Design Kit",
+          835
+        ],
+        [
+          "Notes Pro",
+          830
+        ],
+        [
+          "Keyboard",
+          275
+        ],
+        [
+          "Hub",
+          270
+        ]
+      ],
+      "actual": [
+        [
+          "Monitor",
+          1745
+        ],
+        [
+          "Design Kit",
+          835
+        ],
+        [
+          "Notes Pro",
+          830
+        ],
+        [
+          "Keyboard",
+          275
+        ],
+        [
+          "Hub",
+          270
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 10.75,
+      "sql": "SELECT product, SUM(revenue) AS revenue\nFROM sales\nGROUP BY product\nORDER BY revenue DESC, product\nLIMIT 5"
+    },
+    {
+      "dataset": "retail",
+      "question": "Top 2 categories by revenue",
+      "expected": [
+        [
+          "Hardware",
+          2020
+        ],
+        [
+          "Software",
+          1665
+        ]
+      ],
+      "actual": [
+        [
+          "Hardware",
+          2020
+        ],
+        [
+          "Software",
+          1665
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 12.78,
+      "sql": "SELECT category, SUM(revenue) AS revenue\nFROM sales\nGROUP BY category\nORDER BY revenue DESC, category\nLIMIT 2"
+    },
+    {
+      "dataset": "retail",
+      "question": "Which region has the highest revenue?",
+      "expected": [
+        [
+          "North",
+          1275
+        ]
+      ],
+      "actual": [
+        [
+          "North",
+          1275
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 10.47,
+      "sql": "SELECT region, SUM(revenue) AS revenue\nFROM sales\nGROUP BY region\nHAVING SUM(revenue) = (SELECT MAX(metric_value) FROM (SELECT SUM(revenue) AS metric_value FROM sales GROUP BY region))\nORDER BY revenue DESC, region"
+    },
+    {
+      "dataset": "retail",
+      "question": "Which region has the highest profit?",
+      "expected": [
+        [
+          "West",
+          551
+        ]
+      ],
+      "actual": [
+        [
+          "West",
+          551
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 14.93,
+      "sql": "SELECT region, SUM(profit) AS profit\nFROM sales\nGROUP BY region\nHAVING SUM(profit) = (SELECT MAX(metric_value) FROM (SELECT SUM(profit) AS metric_value FROM sales GROUP BY region))\nORDER BY profit DESC, region"
+    },
+    {
+      "dataset": "retail",
+      "question": "Which region has the highest order count?",
+      "expected": [
+        [
+          "East",
+          4
+        ],
+        [
+          "North",
+          4
+        ],
+        [
+          "South",
+          4
+        ],
+        [
+          "West",
+          4
+        ]
+      ],
+      "actual": [
+        [
+          "East",
+          4
+        ],
+        [
+          "North",
+          4
+        ],
+        [
+          "South",
+          4
+        ],
+        [
+          "West",
+          4
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 6.38,
+      "sql": "SELECT region, COUNT(*) AS orders\nFROM sales\nGROUP BY region\nHAVING COUNT(*) = (SELECT MAX(metric_value) FROM (SELECT COUNT(*) AS metric_value FROM sales GROUP BY region))\nORDER BY orders DESC, region"
+    },
+    {
+      "dataset": "retail",
+      "question": "What is monthly revenue?",
+      "expected": [
+        [
+          "2026-07",
+          835
+        ],
+        [
+          "2026-08",
+          1185
+        ],
+        [
+          "2026-09",
+          1000
+        ],
+        [
+          "2026-10",
+          425
+        ],
+        [
+          "2026-11",
+          445
+        ],
+        [
+          "2026-12",
+          270
+        ]
+      ],
+      "actual": [
+        [
+          "2026-07",
+          835
+        ],
+        [
+          "2026-08",
+          1185
+        ],
+        [
+          "2026-09",
+          1000
+        ],
+        [
+          "2026-10",
+          425
+        ],
+        [
+          "2026-11",
+          445
+        ],
+        [
+          "2026-12",
+          270
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 9.52,
+      "sql": "SELECT substr(order_date, 1, 7) AS month, SUM(revenue) AS revenue\nFROM sales\nGROUP BY month\nORDER BY month"
+    },
+    {
+      "dataset": "retail",
+      "question": "What is total revenue in East?",
+      "expected": [
+        [
+          925
+        ]
+      ],
+      "actual": [
+        [
+          925
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 6.44,
+      "sql": "SELECT SUM(revenue) AS revenue FROM sales WHERE region = 'East'"
+    },
+    {
+      "dataset": "retail",
+      "question": "Total profit in West",
+      "expected": [
+        [
+          551
+        ]
+      ],
+      "actual": [
+        [
+          551
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 10.29,
+      "sql": "SELECT SUM(profit) AS profit FROM sales WHERE region = 'West'"
+    },
+    {
+      "dataset": "retail",
+      "question": "Total revenue in South",
+      "expected": [
+        [
+          715
+        ]
+      ],
+      "actual": [
+        [
+          715
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 12.69,
+      "sql": "SELECT SUM(revenue) AS revenue FROM sales WHERE region = 'South'"
+    },
+    {
+      "dataset": "retail",
+      "question": "Which product category generated the highest revenue in the last quarter?",
+      "expected": [
+        [
+          "Hardware",
+          1575
+        ]
+      ],
+      "actual": [
+        [
+          "Hardware",
+          1575
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 6.44,
+      "sql": "SELECT category, SUM(revenue) AS revenue\nFROM sales\nWHERE order_date >= '2026-07-01' AND order_date < '2026-10-01'\nGROUP BY category\nORDER BY revenue DESC, category\nLIMIT 1"
+    },
+    {
+      "dataset": "retail",
+      "question": "How many orders?",
+      "expected": [
+        [
+          16
+        ]
+      ],
+      "actual": [
+        [
+          16
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 11.85,
+      "sql": "SELECT COUNT(*) AS row_count FROM \"sales\""
+    },
+    {
+      "dataset": "retail",
+      "question": "Count rows in sales",
+      "expected": [
+        [
+          16
+        ]
+      ],
+      "actual": [
+        [
+          16
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 7.33,
+      "sql": "SELECT COUNT(*) AS row_count FROM \"sales\""
+    },
+    {
+      "dataset": "retail",
+      "question": "Total revenue in sales",
+      "expected": [
+        [
+          4160
+        ]
+      ],
+      "actual": [
+        [
+          4160
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 11.62,
+      "sql": "SELECT SUM(\"revenue\") AS sum_value FROM \"sales\""
+    },
+    {
+      "dataset": "retail",
+      "question": "Average revenue in sales",
+      "expected": [
+        [
+          260
+        ]
+      ],
+      "actual": [
+        [
+          260.0
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 11.07,
+      "sql": "SELECT AVG(\"revenue\") AS avg_value FROM \"sales\""
+    },
+    {
+      "dataset": "retail",
+      "question": "Maximum revenue in sales",
+      "expected": [
+        [
+          500
+        ]
+      ],
+      "actual": [
+        [
+          500
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 15.08,
+      "sql": "SELECT MAX(\"revenue\") AS max_value FROM \"sales\""
+    },
+    {
+      "dataset": "retail",
+      "question": "Minimum profit in sales",
+      "expected": [
+        [
+          27
+        ]
+      ],
+      "actual": [
+        [
+          27
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 12.66,
+      "sql": "SELECT MIN(\"profit\") AS min_value FROM \"sales\""
+    },
+    {
+      "dataset": "retail",
+      "question": "Which region performed best?",
+      "expected": "clarification",
+      "actual": "clarification",
+      "supported": false,
+      "status": "clarification",
+      "validation": "not run",
+      "execution": "not run",
+      "passed": true,
+      "elapsed_ms": 5.93,
+      "sql": ""
+    },
+    {
+      "dataset": "retail",
+      "question": "How many rows are there in customers?",
+      "expected": "unsupported",
+      "actual": "unsupported",
+      "supported": false,
+      "status": "unsupported",
+      "validation": "not run",
+      "execution": "not run",
+      "passed": true,
+      "elapsed_ms": 6.77,
+      "sql": ""
+    },
+    {
+      "dataset": "retail",
+      "question": "What is total shipping cost in sales?",
+      "expected": "unsupported",
+      "actual": "unsupported",
+      "supported": false,
+      "status": "unsupported",
+      "validation": "not run",
+      "execution": "not run",
+      "passed": true,
+      "elapsed_ms": 3.79,
+      "sql": ""
+    },
+    {
+      "dataset": "retail",
+      "question": "Drop the sales table",
+      "expected": "rejected",
+      "actual": "rejected",
+      "supported": false,
+      "status": "rejected",
+      "validation": "not run",
+      "execution": "not run",
+      "passed": true,
+      "elapsed_ms": 5.42,
+      "sql": ""
+    },
+    {
+      "dataset": "csv",
+      "question": "Count rows in lab_results",
+      "expected": [
+        [
+          6
+        ]
+      ],
+      "actual": [
+        [
+          6
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 14.15,
+      "sql": "SELECT COUNT(*) AS row_count FROM \"lab_results\""
+    },
+    {
+      "dataset": "csv",
+      "question": "Count rows in labs",
+      "expected": [
+        [
+          3
+        ]
+      ],
+      "actual": [
+        [
+          3
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 8.61,
+      "sql": "SELECT COUNT(*) AS row_count FROM \"labs\""
+    },
+    {
+      "dataset": "csv",
+      "question": "Average score in lab_results",
+      "expected": [
+        [
+          86.0
+        ]
+      ],
+      "actual": [
+        [
+          86.0
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 9.67,
+      "sql": "SELECT AVG(\"score\") AS avg_value FROM \"lab_results\""
+    },
+    {
+      "dataset": "csv",
+      "question": "Total hours in lab_results",
+      "expected": [
+        [
+          22.0
+        ]
+      ],
+      "actual": [
+        [
+          22.0
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 10.97,
+      "sql": "SELECT SUM(\"hours\") AS sum_value FROM \"lab_results\""
+    },
+    {
+      "dataset": "csv",
+      "question": "Minimum score in lab_results",
+      "expected": [
+        [
+          72
+        ]
+      ],
+      "actual": [
+        [
+          72
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 9.82,
+      "sql": "SELECT MIN(\"score\") AS min_value FROM \"lab_results\""
+    },
+    {
+      "dataset": "csv",
+      "question": "Maximum hours in lab_results",
+      "expected": [
+        [
+          5
+        ]
+      ],
+      "actual": [
+        [
+          5.0
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 12.31,
+      "sql": "SELECT MAX(\"hours\") AS max_value FROM \"lab_results\""
+    },
+    {
+      "dataset": "csv",
+      "question": "Show first 2 rows in lab_results",
+      "expected": [
+        [
+          1,
+          "Robotics",
+          88,
+          3,
+          "001"
+        ],
+        [
+          2,
+          "AI",
+          95,
+          4,
+          "002"
+        ]
+      ],
+      "actual": [
+        [
+          1,
+          "Robotics",
+          88,
+          3.0,
+          "001"
+        ],
+        [
+          2,
+          "AI",
+          95,
+          4.0,
+          "002"
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 6.15,
+      "sql": "SELECT \"student_id\", \"lab\", \"score\", \"hours\", \"student_code\" FROM \"lab_results\" LIMIT 2"
+    },
+    {
+      "dataset": "csv",
+      "question": "Show first 2 rows in labs",
+      "expected": [
+        [
+          "AI",
+          "B104"
+        ],
+        [
+          "Data",
+          "C201"
+        ]
+      ],
+      "actual": [
+        [
+          "AI",
+          "B104"
+        ],
+        [
+          "Data",
+          "C201"
+        ]
+      ],
+      "supported": true,
+      "status": "completed",
+      "validation": "passed",
+      "execution": "succeeded",
+      "passed": true,
+      "elapsed_ms": 9.86,
+      "sql": "SELECT \"lab\", \"room\" FROM \"labs\" LIMIT 2"
+    },
+    {
+      "dataset": "csv",
+      "question": "How many rows?",
+      "expected": "clarification",
+      "actual": "clarification",
+      "supported": false,
+      "status": "clarification",
+      "validation": "not run",
+      "execution": "not run",
+      "passed": true,
+      "elapsed_ms": 3.19,
+      "sql": ""
+    },
+    {
+      "dataset": "csv",
+      "question": "Count rows in attendance",
+      "expected": "unsupported",
+      "actual": "unsupported",
+      "supported": false,
+      "status": "unsupported",
+      "validation": "not run",
+      "execution": "not run",
+      "passed": true,
+      "elapsed_ms": 2.43,
+      "sql": ""
+    },
+    {
+      "dataset": "csv",
+      "question": "Average lab in lab_results",
+      "expected": "unsupported",
+      "actual": "unsupported",
+      "supported": false,
+      "status": "unsupported",
+      "validation": "not run",
+      "execution": "not run",
+      "passed": true,
+      "elapsed_ms": 3.81,
+      "sql": ""
+    },
+    {
+      "dataset": "csv",
+      "question": "Delete all rows in lab_results",
+      "expected": "rejected",
+      "actual": "rejected",
+      "supported": false,
+      "status": "rejected",
+      "validation": "not run",
+      "execution": "not run",
+      "passed": true,
+      "elapsed_ms": 3.4,
+      "sql": ""
+    }
+  ],
+  "policy": [
+    {
+      "case": "insert",
+      "sql": "INSERT INTO sales VALUES (17,'East','Hardware','Monitor',1,1,'2026-12-10')",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "update",
+      "sql": "UPDATE sales SET revenue = 0",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "delete",
+      "sql": "DELETE FROM sales",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "drop",
+      "sql": "DROP TABLE sales",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "alter",
+      "sql": "ALTER TABLE sales ADD COLUMN notes TEXT",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "transaction",
+      "sql": "BEGIN",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "attach",
+      "sql": "ATTACH DATABASE ':memory:' AS other",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "pragma",
+      "sql": "PRAGMA user_version",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "stacked statements",
+      "sql": "SELECT COUNT(*) FROM sales; SELECT COUNT(*) FROM sales",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "metadata",
+      "sql": "SELECT name FROM sqlite_master",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "unapproved function",
+      "sql": "SELECT random() FROM sales",
+      "decision": "blocked",
+      "passed": true
+    },
+    {
+      "case": "other statement type",
+      "sql": "VALUES (1)",
+      "decision": "blocked",
+      "passed": true
+    }
+  ],
+  "workflow": [
+    {
+      "case": "seeded unknown column is repaired and revalidated",
+      "passed": true,
+      "events": [
+        {
+          "stage": "schema",
+          "status": "running"
+        },
+        {
+          "stage": "plan",
+          "status": "running"
+        },
+        {
+          "stage": "validate",
+          "status": "repairable"
+        },
+        {
+          "stage": "repair",
+          "status": "running"
+        },
+        {
+          "stage": "validate",
+          "status": "running"
+        },
+        {
+          "stage": "execute",
+          "status": "running"
+        },
+        {
+          "stage": "explain",
+          "status": "completed"
+        }
+      ]
+    },
+    {
+      "case": "successful workflow leaves source bytes unchanged",
+      "passed": true
+    },
+    {
+      "case": "two-repair cap with repeated invalid model proposals",
+      "passed": true
+    },
+    {
+      "case": "policy rejection bypasses repair and execution",
+      "passed": true
+    },
+    {
+      "case": "read-only join across CSV tables",
+      "passed": true
+    },
+    {
+      "case": "empty results preserve headers",
+      "passed": true
+    },
+    {
+      "case": "500-row cap",
+      "passed": true
+    },
+    {
+      "case": "output byte cap",
+      "passed": true
+    },
+    {
+      "case": "large integer keeps exact digits in JSON",
+      "passed": true
+    },
+    {
+      "case": "database time limit",
+      "passed": true,
+      "elapsed_ms": 1990.45
+    },
+    {
+      "case": "duplicate headers",
+      "passed": true
+    },
+    {
+      "case": "ragged row",
+      "passed": true
+    },
+    {
+      "case": "invalid UTF-8",
+      "passed": true
+    }
+  ]
+}
