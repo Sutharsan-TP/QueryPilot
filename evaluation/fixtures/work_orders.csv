@@ -1,0 +1,9 @@
+order_id,crew_id,status,labor_hours,opened_on
+1,101,completed,4,2026-10-01
+2,102,completed,6,2026-10-02
+3,101,open,2,2026-10-05
+4,103,completed,5,2026-10-06
+5,102,open,3,2026-10-07
+6,101,completed,7,2026-11-01
+7,103,open,1,2026-11-02
+8,104,completed,8,2026-11-03

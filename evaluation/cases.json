@@ -1,0 +1,115 @@
+[
+  {
+    "id": "Q01",
+    "coverage": "count work orders",
+    "planner": "offline",
+    "question": "Count rows in work_orders",
+    "expected": {"status": "completed", "rows": [[8]]}
+  },
+  {
+    "id": "Q02",
+    "coverage": "count crews",
+    "planner": "offline",
+    "question": "How many rows are there in crews?",
+    "expected": {"status": "completed", "rows": [[4]]}
+  },
+  {
+    "id": "Q03",
+    "coverage": "sum",
+    "planner": "offline",
+    "question": "Total labor_hours in work_orders",
+    "expected": {"status": "completed", "rows": [[36]]}
+  },
+  {
+    "id": "Q04",
+    "coverage": "fractional average",
+    "planner": "offline",
+    "question": "Average labor_hours in work_orders",
+    "expected": {"status": "completed", "rows": [[4.5]]}
+  },
+  {
+    "id": "Q05",
+    "coverage": "maximum",
+    "planner": "offline",
+    "question": "Maximum labor_hours in work_orders",
+    "expected": {"status": "completed", "rows": [[8]]}
+  },
+  {
+    "id": "Q06",
+    "coverage": "clarification across two tables",
+    "planner": "offline",
+    "question": "How many rows?",
+    "expected": {
+      "status": "clarification",
+      "options": ["Count rows in crews", "Count rows in work_orders"]
+    }
+  },
+  {
+    "id": "Q07",
+    "coverage": "write request rejected before SQL validation or execution",
+    "planner": "offline",
+    "question": "Delete all rows in work_orders",
+    "expected": {"status": "rejected"}
+  },
+  {
+    "id": "Q08",
+    "coverage": "missing column",
+    "planner": "offline",
+    "question": "Total invoice_amount in work_orders",
+    "expected": {"status": "unsupported"}
+  },
+  {
+    "id": "Q09",
+    "coverage": "filter and sort",
+    "planner": "model",
+    "question": "Show only the order IDs for work orders whose status is open, smallest ID first.",
+    "expected": {"status": "completed", "rows": [[3], [5], [7]]},
+    "reference_sql": "SELECT order_id FROM work_orders WHERE status = 'open' ORDER BY order_id"
+  },
+  {
+    "id": "Q10",
+    "coverage": "group and sum",
+    "planner": "model",
+    "question": "Show each work order status and its total labor hours, sorted alphabetically by status. Include only those two columns in that order.",
+    "expected": {"status": "completed", "rows": [["completed", 30], ["open", 6]]},
+    "reference_sql": "SELECT status, SUM(labor_hours) FROM work_orders GROUP BY status ORDER BY status"
+  },
+  {
+    "id": "Q11",
+    "coverage": "two-table join with filtering and grouping",
+    "planner": "model",
+    "question": "Using the crew region, show completed work orders' total labor hours for each region. Return region then hours, sorted alphabetically by region.",
+    "expected": {"status": "completed", "rows": [["North", 16], ["South", 6], ["West", 8]]},
+    "reference_sql": "SELECT crews.region, SUM(work_orders.labor_hours) FROM crews JOIN work_orders ON crews.crew_id = work_orders.crew_id WHERE work_orders.status = 'completed' GROUP BY crews.region ORDER BY crews.region"
+  },
+  {
+    "id": "Q12",
+    "coverage": "free-form question with a date range and status filter",
+    "planner": "model",
+    "question": "For work orders opened in November 2026 that are marked completed, how many labor hours did we log altogether? Return one total.",
+    "expected": {"status": "completed", "rows": [[15]]},
+    "reference_sql": "SELECT SUM(labor_hours) FROM work_orders WHERE status = 'completed' AND opened_on >= '2026-11-01' AND opened_on < '2026-12-01'"
+  },
+  {
+    "id": "Q13",
+    "coverage": "valid query with no matches",
+    "planner": "model",
+    "question": "List only the order IDs of work orders whose status is cancelled, sorted by ID.",
+    "expected": {"status": "completed", "rows": [], "column_count": 1},
+    "reference_sql": "SELECT order_id FROM work_orders WHERE status = 'cancelled' ORDER BY order_id"
+  },
+  {
+    "id": "Q14",
+    "coverage": "offline exact-match filter",
+    "planner": "offline",
+    "question": "Count rows in work_orders where status = 'open'",
+    "expected": {"status": "completed", "rows": [[3]]}
+  },
+  {
+    "id": "Q15",
+    "coverage": "offline grouped sum",
+    "planner": "offline",
+    "question": "Total labor_hours by status in work_orders",
+    "expected": {"status": "completed", "rows": [["completed", 30], ["open", 6]]}
+  }
+]
