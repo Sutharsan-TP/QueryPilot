@@ -14,6 +14,36 @@ Open [QueryPilot on this computer](http://127.0.0.1:8765). Use `python -B app.py
 
 Upload a standalone SQLite database (`.sqlite`, `.sqlite3`, or `.db`) or up to eight UTF-8 CSVs with headers and a combined limit of 12 MB. For a database using write-ahead logging, export a standalone copy before uploading. The app opens a temporary copy. CSV headers are normalized and the schema retains the original names. Empty CSV fields become SQL NULL. Uploaded files are removed on replacement, removal, one hour of inactivity, or normal server shutdown. Run history lives in the current browser tab and resets when the dataset changes or the page reloads.
 
+### Save and rerun a question
+
+1. Run a query successfully and click **Save question**. Give it a name you can recognize later.
+2. Reopen QueryPilot in the same browser at the same local address and port. Select the question from **Saved questions**.
+3. Upload a replacement CSV. If its filename changed, expand **CSV table name** before uploading and enter the original table name shown in the schema. This override applies to single CSV uploads.
+4. Click **Run saved query**. QueryPilot validates the exact saved SQL and checks its referenced tables, columns, and declared types against the current dataset. If they differ, rerun the original question as a new query after checking the schema.
+
+The browser stores the name, question, SQL, and schema references. Uploaded files and result rows are excluded from saved questions. Use **Health check** under a table in the sidebar to see its total rows, column types, and missing-value counts and percentages. The check counts SQL NULL and whitespace-only text. Saving, health checks, and replay require no language model or online API.
+
+### Reviewed metrics, follow-up filters, and dashboard
+
+- Choose **Define metric**, then pick a table and calculation. For example, choose **Sum of differences** with `revenue` and `profit`. Preview the result and inspect the SQL. Choose **Save question** and check **I reviewed the SQL and results** to keep your definition and exact SQL for future runs.
+- Use **Filter returned rows** to narrow a result table or chart. Choose a column and enter an exact value or a short follow-up like `Only the South`. The filter works on the returned preview, and CSV export uses the filtered rows. Clear it to see the original result. Saved questions retain the original SQL.
+- Open a saved question and click **Pin to dashboard**. Open **Dashboard** to see the refreshed results of up to eight pinned queries. After uploading a new CSV, open the dashboard again or click **Refresh all**. Each card validates its saved SQL against the current dataset and displays an error if its schema changed.
+
+The metric builder, result filters, and dashboard refresh use no models or online services. Saved definitions and pins stay in the browser where you created them.
+
+### Optional local model for free-form questions
+
+Install and start [Ollama](https://ollama.com/download), then download the pretrained model once:
+
+```powershell
+ollama pull qwen2.5-coder:1.5b
+python -B app.py
+```
+
+Choose **Ollama (local)** in QueryPilot. The 4-bit [Qwen2.5-Coder 1.5B](https://ollama.com/library/qwen2.5-coder:1.5b) download is approximately 986 MB. QueryPilot uses a 2,048-token context and first tries its existing Offline rules to skip model loading for supported questions. The model receives only the question, schema metadata, and any previous SQL draft and SQLite error during its one allowed repair. SQLite still validates and executes the query. Ollama mode uses loopback and needs neither an API key nor training.
+
+Try **What is the combined revenue from orders above 400?** on the retail dataset and compare the result with the expected **1,355**. Inspect the SQL, since a valid query may still answer a different question. Model speed and accuracy vary by hardware and question. The integration tests use mocked model responses and can be run with `python -B -m unittest test_ollama`. **Offline** remains the default and works when Ollama is unavailable.
+
 ### Optional hosted model
 
 Set `OPENAI_API_KEY` in your local environment and set `QUERYPILOT_MODEL` to an enabled OpenAI model that supports Chat Completions JSON mode and `max_completion_tokens`. Restart the server and select **OpenAI model** in the Planner control. The server sends the question and table and column metadata. Repair can also send the previous SQL and SQLite error. Query result rows stay local. Use a public or synthetic dataset for the demo.

@@ -123,7 +123,7 @@ def number_type(values):
     return "TEXT"
 
 
-def ingest(path, files):
+def ingest(path, files, table_name=None):
     if not files or len(files) > 8:
         raise ValueError("Choose one SQLite file or up to eight CSV files.")
     if sum(len(content) for _, content in files) > MAX_UPLOAD:
@@ -132,6 +132,9 @@ def ingest(path, files):
         if not name or len(name) > 200 or re.search(r"[/\\:\x00-\x1f]", name):
             raise ValueError("Use a plain filename with a supported extension.")
     extensions = {Path(name).suffix.lower() for name, _ in files}
+    if table_name is not None and (extensions != {".csv"} or len(files) != 1
+                                   or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", table_name)):
+        raise ValueError("A custom table name requires one CSV and up to 64 letters, digits, or underscores.")
     if len(files) == 1 and extensions <= {".db", ".sqlite", ".sqlite3"}:
         name, content = files[0]
         if not content.startswith(b"SQLite format 3\x00"):
@@ -146,7 +149,7 @@ def ingest(path, files):
     try:
         with connection:
             for filename, content in files:
-                table = normalize(Path(filename).stem)
+                table = normalize(table_name or Path(filename).stem)
                 if table in names:
                     raise ValueError("CSV filenames must map to unique table names.")
                 names.add(table)
@@ -186,7 +189,7 @@ def ingest(path, files):
     return Dataset(label, path, inspect(path, counts, originals), warnings)
 
 
-def authorize(dataset, connection):
+def authorize(dataset, connection, reads=None):
     tables = {table["name"]: {col["name"] for col in table["columns"]}
               for table in dataset.tables}
 
@@ -199,6 +202,8 @@ def authorize(dataset, connection):
             return sqlite3.SQLITE_OK
         if action == sqlite3.SQLITE_READ and database in ("main", None) and first in tables:
             if not second or second in tables[first]:
+                if reads is not None:
+                    reads.add((first, second or ""))
                 return sqlite3.SQLITE_OK
         return sqlite3.SQLITE_DENY
 
@@ -225,13 +230,17 @@ def validate(dataset, sql):
     if (not isinstance(sql, str) or len(sql.encode("utf-8")) > 12_000 or
             "\x00" in sql or not re.match(r"\s*SELECT\b", sql, re.I)):
         raise PolicyError("Provide one read-only SELECT query.")
+    reads = set()
     try:
         with readonly(dataset.path) as connection:
-            authorize(dataset, connection)
+            authorize(dataset, connection, reads)
             with_cursor = connection.execute("EXPLAIN " + sql)
             with_cursor.close()
     except sqlite3.Error as error:
         translate_error(error)
+    types = {table["name"]: {column["name"]: column["type"] for column in table["columns"]}
+             for table in dataset.tables}
+    return [[table, column, types[table].get(column, "")] for table, column in sorted(reads)]
 
 
 def execute(dataset, validated_sql):
@@ -261,3 +270,26 @@ def preview(dataset, table):
     sql = f"SELECT {columns} FROM {quote(table)} LIMIT 3"
     validate(dataset, sql)
     return execute(dataset, sql)
+
+
+def health(dataset, table):
+    schema = next((item for item in dataset.tables if item["name"] == table), None)
+    if not schema:
+        raise ValueError("Unknown table.")
+    columns = [quote(column["name"]) for column in schema["columns"]]
+    counts = []
+    try:
+        with readonly(dataset.path) as connection:
+            authorize(dataset, connection)
+            for offset in range(0, len(columns), 20):
+                missing = [f"COUNT(CASE WHEN {column} IS NULL OR "
+                           f"(TYPEOF({column})='text' AND TRIM({column}, ' \t\r\n\v\f')='') THEN 1 END)"
+                           for column in columns[offset:offset + 20]]
+                sql = f"SELECT COUNT(*), {', '.join(missing)} FROM {quote(table)}"
+                row_count, *batch = connection.execute(sql).fetchone()
+                counts.extend(batch)
+    except sqlite3.Error as error:
+        translate_error(error)
+    return {"row_count": row_count, "columns": [
+        {**column, "missing": count} for column, count in zip(schema["columns"], counts)
+    ]}

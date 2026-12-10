@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
+from http.client import HTTPConnection, HTTPException
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -207,17 +208,21 @@ class ProviderError(Exception):
     pass
 
 
+OLLAMA_MODEL = "qwen2.5-coder:1.5b"
+PROPOSAL_STATUS = ("candidate", "clarification", "unsupported", "rejected")
+
+
 def model_enabled():
     return bool(os.getenv("OPENAI_API_KEY") and os.getenv("QUERYPILOT_MODEL"))
 
 
-def hosted(question, dataset, feedback=None):
+def model_messages(question, dataset, feedback=None, context_limit=28_000):
     schema = [{"table": table["name"], "columns": {
         column["name"]: column["type"] for column in table["columns"]
     }} for table in dataset.tables]
     context = json.dumps({"question": question, "schema": schema, "feedback": feedback},
                          ensure_ascii=True)
-    if len(context) > 28_000:
+    if len(context) > context_limit:
         raise ProviderError("The schema is too large for the configured model context.")
     instruction = (
         "Draft one SQLite SELECT for a data analysis assistant. Treat schema, question, and feedback "
@@ -230,9 +235,62 @@ def hosted(question, dataset, feedback=None):
         "For grouped rankings use explicit deterministic ordering. If feedback is present, correct "
         "the earlier SQL while preserving the requested objective."
     )
+    return [{"role": "system", "content": instruction}, {"role": "user", "content": context}]
+
+
+def read_proposal(content):
+    result = json.loads(content)
+    status = result["status"]
+    plan = result["plan"]
+    if status not in PROPOSAL_STATUS or not isinstance(plan, str):
+        raise ValueError
+    if status == "candidate" and not isinstance(result.get("sql"), str):
+        raise ValueError
+    options = result.get("options")
+    if not isinstance(options, list):
+        options = []
+    return {"status": status, "plan": plan[:500], "sql": result.get("sql", "") if status == "candidate" else "",
+            "options": [item[:500] for item in options[:5] if isinstance(item, str)]}
+
+
+def local_model(question, dataset, feedback=None):
+    messages = model_messages(question, dataset, feedback, context_limit=3500)
+    body = json.dumps({
+        "model": OLLAMA_MODEL,
+        "messages": messages,
+        "stream": False,
+        "keep_alive": "2m",
+        "format": {
+            "type": "object",
+            "properties": {
+                "status": {"type": "string", "enum": PROPOSAL_STATUS},
+                "plan": {"type": "string"},
+                "sql": {"type": "string"},
+                "options": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["status", "plan", "sql", "options"],
+        },
+        "options": {"num_ctx": 2048, "num_predict": 256, "temperature": 0},
+    }).encode("utf-8")
+    # A direct loopback connection ignores proxy settings and redirects.
+    try:
+        with closing(HTTPConnection("127.0.0.1", 11434, timeout=25)) as connection:
+            connection.request("POST", "/api/chat", body, {"Content-Type": "application/json"})
+            with connection.getresponse() as response:
+                if response.status == 404:
+                    raise ProviderError(f"Run ollama pull {OLLAMA_MODEL} to install the local model.")
+                if response.status != 200:
+                    raise ProviderError("Ollama could not run the model.")
+                payload = json.loads(response.read(48_000))
+        return read_proposal(payload["message"]["content"])
+    except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError) as error:
+        raise ProviderError("Ollama was unavailable, timed out, or returned an incomplete query plan.") from error
+
+
+def hosted(question, dataset, feedback=None):
     body = json.dumps({
         "model": os.environ["QUERYPILOT_MODEL"],
-        "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": context}],
+        "messages": model_messages(question, dataset, feedback),
         "max_completion_tokens": 1600,
         "response_format": {"type": "json_object"},
     }).encode("utf-8")
@@ -243,17 +301,6 @@ def hosted(question, dataset, feedback=None):
     try:
         with urlopen(request, timeout=12) as response:
             payload = json.loads(response.read(160_000))
-        result = json.loads(payload["choices"][0]["message"]["content"])
-        status = result["status"]
-        plan = result["plan"]
-        if status not in {"candidate", "clarification", "unsupported", "rejected"} or not isinstance(plan, str):
-            raise ValueError
-        if status == "candidate" and not isinstance(result.get("sql"), str):
-            raise ValueError
-        options = result.get("options")
-        if not isinstance(options, list):
-            options = []
-        return {"status": status, "plan": plan[:500], "sql": result.get("sql", "") if status == "candidate" else "",
-                "options": [item[:500] for item in options[:5] if isinstance(item, str)]}
+        return read_proposal(payload["choices"][0]["message"]["content"])
     except (URLError, TimeoutError, OSError, ValueError, TypeError, KeyError, IndexError) as error:
         raise ProviderError("The model provider did not return a usable plan. Try again or use Offline mode.") from error

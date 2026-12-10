@@ -29,6 +29,11 @@ let selectedHistory = null;
 let activeEvents = [];
 let busy = false;
 let preferredView = "table";
+let openedQuestion = null;
+let savedQuestions = [];
+let resultFilter = null;
+let renderedResult = null;
+const savedKey = "querypilot.saved-questions.v1";
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -71,7 +76,10 @@ function setBusy(value) {
     get(id).disabled = busy;
   }
   get("run-query").disabled = busy || !dataset;
-  get("run-query").textContent = busy ? "Working…" : "Run query →";
+  get("define-metric").disabled = busy || !dataset;
+  get("open-dashboard").disabled = busy;
+  get("pin-saved").disabled = busy;
+  get("run-query").textContent = busy ? "Working…" : openedQuestion ? "Run saved query →" : "Run query →";
 }
 
 function dataTable(result) {
@@ -100,19 +108,33 @@ function dataTable(result) {
   return table;
 }
 
-async function preview(name) {
+async function inspectTable(name, kind) {
   if (busy) return;
-  get("preview-title").textContent = name + " · preview";
-  get("preview-body").textContent = "Loading rows…";
+  const title = name + (kind === "health" ? " · dataset health" : " · preview");
+  get("preview-title").textContent = title;
+  get("preview-body").textContent = "Inspecting table…";
   get("preview-dialog").showModal();
   try {
     const params = new URLSearchParams({table: name, dataset: dataset.id});
-    const result = await json(await fetch("/api/preview?" + params));
+    const result = await json(await fetch(`/api/${kind}?` + params));
+    if (get("preview-title").textContent !== title) return;
     const wrap = element("div", undefined, "table-wrap");
-    wrap.append(dataTable(result));
-    get("preview-body").replaceChildren(wrap);
+    if (kind === "health") {
+      wrap.append(dataTable({
+        columns: ["Column", "Type", "Missing values", "Missing %"],
+        rows: result.columns.map((column) => [
+          column.name, column.type, column.missing,
+          result.row_count ? formatter.format(column.missing * 100 / result.row_count) + "%" : "—",
+        ]),
+      }));
+      const summary = element("p", `${formatter.format(result.row_count)} rows · ${result.columns.length} columns. Empty or whitespace-only text and NULL values count as missing.`, "health-summary");
+      get("preview-body").replaceChildren(summary, wrap);
+    } else {
+      wrap.append(dataTable(result));
+      get("preview-body").replaceChildren(wrap);
+    }
   } catch (error) {
-    get("preview-body").textContent = error.message;
+    if (get("preview-title").textContent === title) get("preview-body").textContent = error.message;
   }
 }
 
@@ -135,8 +157,8 @@ function setExamples() {
 
 function setDataset(data) {
   dataset = data.dataset;
-  mode.options[1].disabled = !data.model;
-  if (!data.model) mode.value = "offline";
+  mode.querySelector('option[value="model"]').disabled = !data.model;
+  if (!data.model && mode.value === "model") mode.value = "offline";
   get("engine").textContent = data.engine;
   get("dataset-name").textContent = dataset?.name || "No dataset";
   get("dataset-name").title = dataset?.name || "";
@@ -159,7 +181,9 @@ function setDataset(data) {
       li.append(label, element("small", column.type));
       list.append(li);
     }
-    details.append(element("summary", title), list, button("Preview rows", () => preview(table.name), "plain-side"));
+    details.append(element("summary", title), list,
+      button("Preview rows", () => inspectTable(table.name, "preview"), "plain-side"),
+      button("Health check", () => inspectTable(table.name, "health"), "plain-side"));
     schema.append(details);
   }
   if (!dataset) schema.append(element("p", "Load a dataset to inspect its tables.", "side-empty"));
@@ -169,6 +193,7 @@ function setDataset(data) {
   selectedHistory = null;
   renderHistory();
   render([]);
+  if (openedQuestion) showSavedSql();
 }
 
 function setView(chart) {
@@ -179,7 +204,7 @@ function setView(chart) {
 }
 
 function downloadResults() {
-  const result = activeEvents.at(-1)?.result;
+  const result = visibleResult(activeEvents.at(-1)?.result);
   if (!result?.rows.length) return;
   const field = (value) => {
     if (value === null) return "";
@@ -199,15 +224,12 @@ function downloadResults() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function renderChart(result) {
-  const chart = get("chart");
+function drawChart(result, chart) {
   chart.replaceChildren();
   const compatible = result.columns.length === 2 && result.rows.length > 0
     && result.rows.length <= 16 && result.rows.every(([label, value]) =>
       typeof label === "string" && typeof value === "number" && value >= 0);
-  get("show-chart").disabled = !compatible;
-  get("show-chart").title = compatible ? "" : "Chart needs up to 16 labels with nonnegative numeric values.";
-  if (!compatible) return;
+  if (!compatible) return false;
   const max = Math.max(1, ...result.rows.map((row) => row[1]));
   for (const [label, value] of result.rows) {
     const line = element("div", undefined, "bar-row");
@@ -218,6 +240,42 @@ function renderChart(result) {
     line.append(element("span", label), bar, element("span", formatter.format(value), "number"));
     chart.append(line);
   }
+  return true;
+}
+
+function visibleResult(result) {
+  if (!result || !resultFilter) return result;
+  const {index, value} = resultFilter;
+  return {...result, rows: result.rows.filter((row) =>
+    row[index] !== null && String(row[index]).trim().toLowerCase() === value.toLowerCase())};
+}
+
+function renderResult(result) {
+  if (renderedResult !== result) {
+    renderedResult = result;
+    resultFilter = null;
+    get("filter-form").reset();
+    get("filter-column").replaceChildren(...(result?.columns || []).map((column, index) =>
+      new Option(column, String(index))));
+  }
+  get("evidence").hidden = !result;
+  if (!result) {
+    get("result-table").replaceChildren();
+    get("chart").replaceChildren();
+    return;
+  }
+  const visible = visibleResult(result);
+  const count = visible.rows.length;
+  get("clear-filter").hidden = !resultFilter;
+  get("row-meta").textContent = resultFilter
+    ? `${count} of ${result.rows.length} rows · ${result.columns[resultFilter.index]} = ${resultFilter.value}${result.truncated ? " · preview limit" : ""}`
+    : `${formatter.format(count)} ${count === 1 ? "row" : "rows"}${result.truncated ? " · preview limit" : ""}`;
+  get("download-results").disabled = !count;
+  get("result-table").replaceChildren(dataTable(visible));
+  const compatible = drawChart(visible, get("chart"));
+  get("show-chart").disabled = !compatible;
+  get("show-chart").title = compatible ? "" : "Chart needs up to 16 labels with nonnegative numeric values.";
+  setView(preferredView === "chart" && compatible);
 }
 
 function render(events, waiting = false) {
@@ -257,18 +315,7 @@ function render(events, waiting = false) {
   get("clarification").hidden = status !== "clarification" || !final.options?.length;
   get("clarification").replaceChildren(...(status === "clarification" ? final.options || [] : [])
     .map((option) => button(option, () => ask(option))));
-  get("evidence").hidden = !result;
-  get("download-results").disabled = !result?.rows.length;
-  if (result) {
-    const count = result.rows.length;
-    get("row-meta").textContent = `${formatter.format(count)} ${count === 1 ? "row" : "rows"}${result.truncated ? " · preview limit" : ""}`;
-    get("result-table").replaceChildren(dataTable(result));
-    renderChart(result);
-    setView(preferredView === "chart" && !get("show-chart").disabled);
-  } else {
-    get("result-table").replaceChildren();
-    get("chart").replaceChildren();
-  }
+  renderResult(result);
   get("sql").textContent = final?.sql || "-- SQL will appear here";
   get("copy-sql").disabled = !final?.sql;
   get("validation").textContent = `Validation ${final?.validation || "pending"}`;
@@ -286,6 +333,7 @@ function renderHistory() {
   for (const entry of history) {
     const item = button(entry.question, () => {
       if (busy) return;
+      selectSaved(null);
       selectedHistory = entry;
       activeEvents = entry.events;
       questionInput.value = entry.question;
@@ -299,8 +347,84 @@ function renderHistory() {
   }
 }
 
-async function ask(question, seeded = false) {
+function showSavedSql() {
+  get("sql").textContent = openedQuestion.sql;
+  get("copy-sql").disabled = false;
+  get("answer").textContent = dataset
+    ? `Run this saved query against ${dataset.name}.`
+    : "Upload a dataset to run this saved query.";
+}
+
+function selectSaved(entry) {
+  const wasOpen = Boolean(openedQuestion);
+  openedQuestion = entry;
+  get("saved-selection").hidden = !entry;
+  get("saved-title").textContent = entry?.name || "";
+  get("saved-definition").hidden = !entry?.verified;
+  get("saved-definition").textContent = entry?.verified
+    ? `Reviewed SQL${entry.definition ? " · " + entry.definition : ""}` : "";
+  get("pin-saved").textContent = entry?.pinned ? "Unpin" : "Pin to dashboard";
+  questionInput.readOnly = Boolean(entry);
+  get("examples").hidden = Boolean(entry);
+  if (entry) {
+    questionInput.value = entry.question;
+    activeEvents = [];
+    selectedHistory = null;
+    renderHistory();
+    render([]);
+    showSavedSql();
+    get("toggle-dataset").setAttribute("aria-expanded", "false");
+    (dataset ? get("run-query") : get("toggle-dataset")).focus();
+  } else if (wasOpen && !activeEvents.length) {
+    render([]);
+  }
+  setBusy(busy);
+  renderSavedQuestions();
+}
+
+function renderSavedQuestions() {
+  const list = get("saved-questions");
+  list.replaceChildren();
+  if (!savedQuestions.length) {
+    list.append(element("p", "Save a result to run its query again.", "side-empty"));
+    return;
+  }
+  for (const entry of savedQuestions) {
+    const item = button(entry.name, () => { if (!busy) selectSaved(entry); });
+    item.setAttribute("aria-current", String(entry === openedQuestion));
+    if (entry.verified) item.append(element("small", "Reviewed SQL"));
+    list.append(item);
+  }
+}
+
+async function fetchRun(payload, onUpdate = () => {}) {
+  const response = await post("/api/query", {...payload, dataset: dataset.id});
+  if (!response.ok) await json(response);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const events = [];
+  let buffer = "";
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buffer += value;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (line) events.push(JSON.parse(line));
+    }
+    onUpdate(events);
+  }
+  if (!terminal.has(events.at(-1)?.status)) throw new Error("The connection closed before the run finished.");
+  return events;
+}
+
+function savedPayload(entry) {
+  return {question: entry.question, mode: "offline", saved: {sql: entry.sql, references: entry.references}};
+}
+
+async function ask(question, seeded = false, saved = null, metric = null) {
   if (busy || !dataset || !question.trim()) return;
+  if (!saved && openedQuestion) selectSaved(null);
   questionInput.value = question;
   setBusy(true);
   activeEvents = [];
@@ -308,25 +432,12 @@ async function ask(question, seeded = false) {
   renderHistory();
   render(activeEvents, true);
   try {
-    const selectedMode = mode.value;
-    const response = await post("/api/query", {
-      question, mode: selectedMode, repair_demo: seeded, dataset: dataset.id,
+    const selectedMode = saved || metric ? "offline" : mode.value;
+    const payload = saved ? savedPayload(saved) : {question, mode: selectedMode, repair_demo: seeded, metric};
+    activeEvents = await fetchRun(payload, (events) => {
+      activeEvents = events;
+      render(events, true);
     });
-    if (!response.ok) await json(response);
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "";
-    for (;;) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      buffer += value;
-      const lines = buffer.split("\n");
-      buffer = lines.pop();
-      for (const line of lines) {
-        if (line) activeEvents.push(JSON.parse(line));
-      }
-      render(activeEvents, true);
-    }
-    if (!terminal.has(activeEvents.at(-1)?.status)) throw new Error("The connection closed before the run finished.");
     const entry = {question, events: activeEvents, mode: selectedMode,
       time: new Date().toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})};
     history = [entry, ...history].slice(0, 8);
@@ -355,7 +466,7 @@ async function switchDataset(path, payload) {
     const body = typeof payload === "function" ? await payload() : payload;
     const result = await json(await post(path, body));
     setDataset(result);
-    questionInput.value = "";
+    if (!openedQuestion) questionInput.value = "";
     notify(result.dataset?.warnings.join(" ") || "");
   } catch (error) {
     notify(error.message, true);
@@ -364,9 +475,182 @@ async function switchDataset(path, payload) {
   }
 }
 
+function persistQuestions(entries) {
+  localStorage.setItem(savedKey, JSON.stringify(entries));
+  savedQuestions = entries;
+  renderSavedQuestions();
+}
+
+function refreshMetricFields(reset = false) {
+  const columns = dataset.tables.find((table) => table.name === get("metric-table").value)?.columns || [];
+  const numeric = columns.filter((col) => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(col.type));
+  if (reset) {
+    for (const id of ["metric-measure", "metric-subtract"]) {
+      get(id).replaceChildren(...numeric.map((column) => new Option(column.name)));
+    }
+    get("metric-group").replaceChildren(new Option("None", ""),
+      ...columns.map((column) => new Option(column.name)));
+  }
+  const operation = get("metric-operation").value;
+  get("metric-measure-field").hidden = operation === "count";
+  get("metric-subtract-field").hidden = operation !== "difference";
+}
+
+async function refreshDashboard() {
+  if (busy) return;
+  const cards = get("dashboard-cards");
+  const status = get("dashboard-status");
+  const pinned = savedQuestions.filter((entry) => entry.pinned);
+  cards.replaceChildren();
+  get("refresh-dashboard").disabled = !dataset || !pinned.length;
+  if (!pinned.length) {
+    status.textContent = "Open a saved question and pin it to add a card.";
+    return;
+  }
+  if (!dataset) {
+    status.textContent = "Upload a dataset to refresh your pinned questions.";
+    return;
+  }
+  const activeName = dataset.name;
+  status.textContent = `Refreshing against ${activeName}…`;
+  get("refresh-dashboard").disabled = true;
+  setBusy(true);
+  let completed = 0;
+  try {
+    for (const entry of pinned) {
+      const card = element("section", undefined, "dashboard-card");
+      card.append(element("h3", entry.name));
+      if (entry.verified && entry.definition) card.append(element("p", entry.definition, "health-summary"));
+      const body = element("div", "Running…");
+      card.append(body);
+      cards.append(card);
+      try {
+        const events = await fetchRun(savedPayload(entry));
+        const final = events.at(-1);
+        if (final.status !== "completed") throw new Error(final.detail);
+        const result = final.result;
+        if (result.columns.length === 1 && result.rows.length === 1 && result.rows[0][0] !== null) {
+          const value = result.rows[0][0];
+          body.replaceChildren(element("strong", typeof value === "number" ? formatter.format(value) : value, "dashboard-value"));
+        } else {
+          const chart = element("div", undefined, "chart");
+          const table = element("div", undefined, "table-wrap");
+          table.append(dataTable(result));
+          body.replaceChildren(drawChart(result, chart) ? chart : table);
+          if (result.truncated) body.append(element("p", "Result preview limit reached.", "health-summary"));
+        }
+        completed++;
+      } catch (error) {
+        body.textContent = error.message;
+      }
+    }
+    status.textContent = `${completed} of ${pinned.length} cards refreshed from ${activeName}.`;
+  } finally {
+    setBusy(false);
+    get("refresh-dashboard").disabled = false;
+  }
+}
+
+get("define-metric").addEventListener("click", () => {
+  if (busy || !dataset) return;
+  get("metric-form").reset();
+  get("metric-table").replaceChildren(...dataset.tables.map((table) => new Option(table.name)));
+  refreshMetricFields(true);
+  get("metric-dialog").showModal();
+});
+get("metric-table").addEventListener("change", () => refreshMetricFields(true));
+get("metric-operation").addEventListener("change", () => refreshMetricFields());
+get("cancel-metric").addEventListener("click", () => get("metric-dialog").close());
+get("metric-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = get("metric-name").value.trim();
+  if (!name) return;
+  const metric = Object.fromEntries(["table", "operation", "measure", "subtract", "group"]
+    .map((field) => [field, get("metric-" + field).value]));
+  get("metric-dialog").close();
+  ask(name, false, null, metric);
+});
+get("filter-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const value = get("filter-value").value.trim();
+  const result = activeEvents.at(-1)?.result;
+  if (!value || !result) return;
+  const index = Number(get("filter-column").value);
+  const directMatch = result.rows.some((row) => String(row[index]).trim().toLowerCase() === value.toLowerCase());
+  resultFilter = {index, value: directMatch ? value : value.replace(/^only\s+(?:the\s+)?/i, "")};
+  renderResult(result);
+});
+get("clear-filter").addEventListener("click", () => {
+  resultFilter = null;
+  get("filter-form").reset();
+  renderResult(activeEvents.at(-1)?.result);
+  get("filter-value").focus();
+});
+get("pin-saved").addEventListener("click", () => {
+  if (busy || !openedQuestion) return;
+  const pinned = !openedQuestion.pinned;
+  if (pinned && savedQuestions.filter((entry) => entry.pinned).length >= 8) {
+    notify("The dashboard holds up to eight pinned questions.", true);
+    return;
+  }
+  const next = {...openedQuestion, pinned};
+  try {
+    persistQuestions(savedQuestions.map((entry) => entry === openedQuestion ? next : entry));
+    openedQuestion = next;
+    get("pin-saved").textContent = pinned ? "Unpin" : "Pin to dashboard";
+    renderSavedQuestions();
+  } catch {
+    notify("Could not update the dashboard in this browser.", true);
+  }
+});
+get("open-dashboard").addEventListener("click", () => {
+  if (busy) return;
+  get("dashboard-dialog").showModal();
+  refreshDashboard();
+});
+get("refresh-dashboard").addEventListener("click", refreshDashboard);
 get("question-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  ask(questionInput.value.trim());
+  ask(questionInput.value.trim(), false, openedQuestion);
+});
+get("close-saved").addEventListener("click", () => {
+  if (busy) return;
+  selectSaved(null);
+  questionInput.value = "";
+  questionInput.focus();
+});
+get("save-question").addEventListener("click", () => {
+  if (busy || activeEvents.at(-1)?.status !== "completed") return;
+  get("save-name").value = activeEvents.at(-1).question.slice(0, 100);
+  get("save-verified").checked = false;
+  get("save-definition").value = "";
+  get("definition-label").hidden = true;
+  get("save-definition").hidden = true;
+  get("save-dialog").showModal();
+  get("save-name").select();
+});
+get("save-verified").addEventListener("change", () => {
+  const checked = get("save-verified").checked;
+  get("definition-label").hidden = !checked;
+  get("save-definition").hidden = !checked;
+});
+get("cancel-save").addEventListener("click", () => get("save-dialog").close());
+get("save-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = get("save-name").value.trim();
+  const final = activeEvents.at(-1);
+  if (!name || final?.status !== "completed") return;
+  const verified = get("save-verified").checked;
+  const entry = {name, question: final.question, sql: final.sql, references: final.references,
+    verified, definition: verified ? get("save-definition").value.trim() : ""};
+  get("save-dialog").close();
+  try {
+    if (savedQuestions.length >= 100) throw new Error("This browser already holds 100 saved questions.");
+    persistQuestions([entry, ...savedQuestions]);
+    notify(`Saved "${name}" in this browser.`);
+  } catch (error) {
+    notify(`Could not save the question on this browser. ${error.message}`, true);
+  }
 });
 questionInput.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
@@ -376,6 +660,7 @@ questionInput.addEventListener("keydown", (event) => {
 });
 get("file-picker").addEventListener("change", (event) => {
   const files = Array.from(event.target.files);
+  const tableName = get("csv-table-name").value.trim();
   event.target.value = "";
   if (!files.length) return;
   if (files.length > 8 || files.reduce((total, file) => total + file.size, 0) > 12 * 1024 * 1024) {
@@ -383,6 +668,7 @@ get("file-picker").addEventListener("change", (event) => {
     return;
   }
   switchDataset("/api/dataset", async () => ({
+    ...(files.length === 1 && /\.csv$/i.test(files[0].name) && tableName ? {table_name: tableName} : {}),
     files: await Promise.all(files.map(async (file) => ({
       name: file.name, data: base64(new Uint8Array(await file.arrayBuffer())),
     }))),
@@ -420,18 +706,31 @@ document.addEventListener("keydown", (event) => {
 });
 get("copy-sql").addEventListener("click", async () => {
   try {
-    await navigator.clipboard.writeText(activeEvents.at(-1).sql);
+    await navigator.clipboard.writeText(activeEvents.at(-1)?.sql || openedQuestion?.sql || "");
     get("copy-sql").textContent = "Copied";
     setTimeout(() => { get("copy-sql").textContent = "Copy"; }, 1400);
   } catch {
     notify("Select the visible SQL to copy it.", true);
   }
 });
-mode.addEventListener("change", () => notify(mode.value === "model"
-  ? "OpenAI mode sends the question and table and column metadata to the configured model. Query result rows stay local."
-  : ""));
+mode.addEventListener("change", () => {
+  const messages = {
+    model: "OpenAI mode sends the question and schema metadata to the configured model. Query result rows stay local.",
+    ollama: "Ollama uses Offline rules first and runs Qwen locally for other questions. Start Ollama and download qwen2.5-coder:1.5b once.",
+  };
+  notify(messages[mode.value] || "");
+});
 
 async function initialize() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(savedKey) || "[]");
+    if (Array.isArray(stored)) savedQuestions = stored.filter((entry) =>
+      entry && typeof entry.name === "string" && typeof entry.question === "string"
+      && typeof entry.sql === "string" && Array.isArray(entry.references));
+  } catch {
+    notify("Saved questions could not be read from this browser.", true);
+  }
+  renderSavedQuestions();
   setBusy(true);
   try {
     setDataset(await json(await fetch("/api/dataset")));

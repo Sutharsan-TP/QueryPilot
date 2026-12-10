@@ -6,7 +6,8 @@ from typing import TypedDict
 from uuid import uuid4
 
 from database import Dataset, PolicyError, QueryError, execute, validate
-from planner import ProviderError, hosted, offline
+from metrics import metric_plan
+from planner import OLLAMA_MODEL, ProviderError, hosted, local_model, offline
 
 MAX_REPAIRS = 2
 END = "__end__"
@@ -32,6 +33,9 @@ class State(TypedDict, total=False):
     execution: str
     query_ms: float
     result: dict
+    saved: dict | None
+    metric: dict | None
+    references: list
 
 
 def resolve(state):
@@ -42,11 +46,27 @@ def resolve(state):
 
 def plan(state):
     question = state["question"]
+    if state.get("saved"):
+        return {"stage": "plan", "status": "running", "sql": state["saved"]["sql"],
+                "detail": "Reusing saved SQL. The current dataset must pass validation."}
+    source = "Offline rules"
     try:
-        if re.match(r"\s*(?:delete|drop|insert|update|alter|create|truncate|attach|pragma|replace)(?:\s|$)", question, re.I):
+        if state.get("metric") is not None:
+            source = "Metric definition"
+            proposal = metric_plan(state["dataset"], state["metric"])
+        elif re.match(r"\s*(?:delete|drop|insert|update|alter|create|truncate|attach|pragma|replace)(?:\s|$)", question, re.I):
             proposal = {"status": "rejected", "plan": "This workspace supports read-only analytical questions."}
+        elif state["mode"] == "model":
+            source = "OpenAI"
+            proposal = hosted(question, state["dataset"])
         else:
-            proposal = (hosted if state["mode"] == "model" else offline)(question, state["dataset"])
+            proposal = offline(question, state["dataset"])
+            if state["mode"] == "ollama" and proposal["status"] == "unsupported":
+                try:
+                    proposal = local_model(question, state["dataset"])
+                    source = OLLAMA_MODEL
+                except ProviderError as error:
+                    proposal = {**proposal, "plan": f"{error} Offline mode is still available. {proposal['plan']}"}
     except ProviderError as error:
         return {"stage": "plan", "status": "failed", "detail": str(error)}
     sql = proposal.get("sql", "")
@@ -54,15 +74,16 @@ def plan(state):
     if state["seeded"] and sql:
         sql = sql.replace("SUM(revenue)", "SUM(revnue)", 1)
     return {"stage": "plan", "status": "running" if proposal["status"] == "candidate" else proposal["status"],
-            "plan": proposal["plan"], "detail": proposal["plan"], "sql": sql, "expected_sql": expected_sql,
+            "plan": proposal["plan"], "detail": f"{source} · {proposal['plan']}", "sql": sql, "expected_sql": expected_sql,
             "options": proposal.get("options", []), "validation": "not run", "execution": "not run"}
 
 
 def failure(stage, error, state):
     if isinstance(error, PolicyError):
         return {"stage": stage, "status": "rejected", "validation": "blocked", "detail": str(error)}
-    can_repair = (error.recoverable and state["attempts"] < MAX_REPAIRS
-                  and (state["mode"] == "model" or state["seeded"]))
+    repair_limit = 1 if state["mode"] == "ollama" else MAX_REPAIRS
+    can_repair = (error.recoverable and state["attempts"] < repair_limit
+                  and (state["mode"] in {"model", "ollama"} or state["seeded"]))
     detail = str(error) if can_repair or not error.recoverable else "SQLite could not resolve the query against the schema."
     return {"stage": stage, "status": "repairable" if can_repair else "failed", "feedback": str(error),
             "detail": detail, "validation" if stage == "validate" else "execution": "failed"}
@@ -70,10 +91,16 @@ def failure(stage, error, state):
 
 def check_sql(state):
     try:
-        validate(state["dataset"], state["sql"])
+        references = validate(state["dataset"], state["sql"])
     except (QueryError, PolicyError) as error:
+        if state.get("saved"):
+            return {"stage": "validate", "status": "rejected", "validation": "blocked",
+                    "detail": f"Saved SQL could not be validated on this dataset. {error}"}
         return failure("validate", error, state)
-    return {"stage": "validate", "status": "running", "validation": "passed",
+    if state.get("saved") and references != state["saved"]["references"]:
+        return {"stage": "validate", "status": "rejected", "validation": "blocked",
+                "detail": "The saved query uses tables, columns, or column types that differ in this dataset. Check the schema or run the question again."}
+    return {"stage": "validate", "status": "running", "validation": "passed", "references": references,
             "detail": "SQLite parsed the statement, bound its schema references, and approved read-only access."}
 
 
@@ -93,10 +120,11 @@ def repair(state):
                "validation": "pending", "execution": "not run"}
     if state["seeded"] and "no such column: revnue" in state["feedback"]:
         proposal = {"status": "candidate", "sql": state["expected_sql"]}
-    elif state["mode"] == "model":
+    elif state["mode"] in {"model", "ollama"}:
         feedback = {"previous_sql": state["sql"], "sqlite_error": state["feedback"]}
         try:
-            proposal = hosted(state["question"], state["dataset"], feedback)
+            adapter = local_model if state["mode"] == "ollama" else hosted
+            proposal = adapter(state["question"], state["dataset"], feedback)
         except ProviderError as error:
             return {**updates, "status": "failed", "detail": str(error)}
     else:
@@ -183,17 +211,18 @@ def graph_states(graph, initial):
         yield from graph.stream(initial, stream_mode="values")
 
 
-def run(dataset, question, mode="offline", seeded=False, graph=None):
+def run(dataset, question, mode="offline", seeded=False, graph=None, saved=None, metric=None):
     initial = {"dataset": dataset, "question": question, "mode": mode, "seeded": seeded,
                "request_id": uuid4().hex[:12], "started": perf_counter(), "attempts": 0,
-               "validation": "not run", "execution": "not run"}
+               "validation": "not run", "execution": "not run", "saved": saved, "metric": metric}
     states = graph_states(graph, initial) if graph else local_states(initial)
     for state in states:
         if "stage" not in state:
             continue
         event = {key: value for key, value in state.items()
-                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result"}}
+                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result", "saved", "references", "metric"}}
         event["elapsed_ms"] = round((perf_counter() - state["started"]) * 1000, 2)
         if state["status"] == "completed":
             event["result"] = state["result"]
+            event["references"] = state["references"]
         yield event
