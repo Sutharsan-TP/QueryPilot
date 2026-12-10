@@ -6,6 +6,7 @@ from typing import TypedDict
 from uuid import uuid4
 
 from database import Dataset, PolicyError, QueryError, execute, validate
+from metrics import metric_plan
 from planner import OLLAMA_MODEL, ProviderError, hosted, local_model, offline
 
 MAX_REPAIRS = 2
@@ -33,6 +34,7 @@ class State(TypedDict, total=False):
     query_ms: float
     result: dict
     saved: dict | None
+    metric: dict | None
     references: list
 
 
@@ -49,7 +51,10 @@ def plan(state):
                 "detail": "Reusing saved SQL. The current dataset must pass validation."}
     source = "Offline rules"
     try:
-        if re.match(r"\s*(?:delete|drop|insert|update|alter|create|truncate|attach|pragma|replace)(?:\s|$)", question, re.I):
+        if state.get("metric") is not None:
+            source = "Metric definition"
+            proposal = metric_plan(state["dataset"], state["metric"])
+        elif re.match(r"\s*(?:delete|drop|insert|update|alter|create|truncate|attach|pragma|replace)(?:\s|$)", question, re.I):
             proposal = {"status": "rejected", "plan": "This workspace supports read-only analytical questions."}
         elif state["mode"] == "model":
             source = "OpenAI"
@@ -206,16 +211,16 @@ def graph_states(graph, initial):
         yield from graph.stream(initial, stream_mode="values")
 
 
-def run(dataset, question, mode="offline", seeded=False, graph=None, saved=None):
+def run(dataset, question, mode="offline", seeded=False, graph=None, saved=None, metric=None):
     initial = {"dataset": dataset, "question": question, "mode": mode, "seeded": seeded,
                "request_id": uuid4().hex[:12], "started": perf_counter(), "attempts": 0,
-               "validation": "not run", "execution": "not run", "saved": saved}
+               "validation": "not run", "execution": "not run", "saved": saved, "metric": metric}
     states = graph_states(graph, initial) if graph else local_states(initial)
     for state in states:
         if "stage" not in state:
             continue
         event = {key: value for key, value in state.items()
-                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result", "saved", "references"}}
+                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result", "saved", "references", "metric"}}
         event["elapsed_ms"] = round((perf_counter() - state["started"]) * 1000, 2)
         if state["status"] == "completed":
             event["result"] = state["result"]

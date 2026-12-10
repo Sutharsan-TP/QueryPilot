@@ -117,6 +117,27 @@ h2 { font-size: 14px; letter-spacing: -.01em; font-weight: 720; }
 .save-form { display: grid; gap: 10px; }
 .save-form label { font-size: 13px; font-weight: 650; }
 .save-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; }
+.topbar-actions, .composer-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.composer-heading { margin-bottom: 10px; }
+.composer-heading label { margin: 0; }
+.saved-selection { flex-wrap: wrap; }
+.saved-selection p { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
+.result-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 0 0 12px; }
+.result-filter label { width: 100%; font-size: 12px; font-weight: 650; color: var(--muted); }
+.result-filter input, .result-filter select, .save-form select, .save-form textarea {
+  min-width: 0; padding: 7px 9px; border: 1px solid var(--line); border-radius: 7px;
+  color: inherit; font: inherit; background: #fff;
+}
+.result-filter input { flex: 1 1 130px; font-size: 12px; }
+.result-filter select { max-width: 45%; font-size: 12px; }
+.save-form .check-label { display: flex; align-items: center; gap: 6px; }
+.save-form .check-label input { width: auto; }
+.save-form > div > select { display: block; width: 100%; margin-top: 5px; }
+.dashboard-dialog { width: min(950px, calc(100vw - 28px)); }
+.dashboard-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr)); gap: 12px; }
+.dashboard-card { min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 13px; overflow-wrap: anywhere; }
+.dashboard-card h3 { margin: 0 0 10px; font-size: 14px; }
+.dashboard-value { display: block; font-size: clamp(24px, 4vw, 36px); color: var(--accent-dark); }
 .download-button, .topbar-datasets { border: 1px solid #ded6ee; border-radius: 7px; color: var(--accent-dark); background: #fff; padding: 6px 9px; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .download-button:hover:not(:disabled), .topbar-datasets:hover { background: var(--mint); }
 .topbar-datasets { display: none; }

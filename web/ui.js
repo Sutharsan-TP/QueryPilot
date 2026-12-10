@@ -31,6 +31,8 @@ let busy = false;
 let preferredView = "table";
 let openedQuestion = null;
 let savedQuestions = [];
+let resultFilter = null;
+let renderedResult = null;
 const savedKey = "querypilot.saved-questions.v1";
 
 function element(tag, text, className) {
@@ -74,6 +76,9 @@ function setBusy(value) {
     get(id).disabled = busy;
   }
   get("run-query").disabled = busy || !dataset;
+  get("define-metric").disabled = busy || !dataset;
+  get("open-dashboard").disabled = busy;
+  get("pin-saved").disabled = busy;
   get("run-query").textContent = busy ? "Working…" : openedQuestion ? "Run saved query →" : "Run query →";
 }
 
@@ -199,7 +204,7 @@ function setView(chart) {
 }
 
 function downloadResults() {
-  const result = activeEvents.at(-1)?.result;
+  const result = visibleResult(activeEvents.at(-1)?.result);
   if (!result?.rows.length) return;
   const field = (value) => {
     if (value === null) return "";
@@ -219,15 +224,12 @@ function downloadResults() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function renderChart(result) {
-  const chart = get("chart");
+function drawChart(result, chart) {
   chart.replaceChildren();
   const compatible = result.columns.length === 2 && result.rows.length > 0
     && result.rows.length <= 16 && result.rows.every(([label, value]) =>
       typeof label === "string" && typeof value === "number" && value >= 0);
-  get("show-chart").disabled = !compatible;
-  get("show-chart").title = compatible ? "" : "Chart needs up to 16 labels with nonnegative numeric values.";
-  if (!compatible) return;
+  if (!compatible) return false;
   const max = Math.max(1, ...result.rows.map((row) => row[1]));
   for (const [label, value] of result.rows) {
     const line = element("div", undefined, "bar-row");
@@ -238,6 +240,42 @@ function renderChart(result) {
     line.append(element("span", label), bar, element("span", formatter.format(value), "number"));
     chart.append(line);
   }
+  return true;
+}
+
+function visibleResult(result) {
+  if (!result || !resultFilter) return result;
+  const {index, value} = resultFilter;
+  return {...result, rows: result.rows.filter((row) =>
+    row[index] !== null && String(row[index]).trim().toLowerCase() === value.toLowerCase())};
+}
+
+function renderResult(result) {
+  if (renderedResult !== result) {
+    renderedResult = result;
+    resultFilter = null;
+    get("filter-form").reset();
+    get("filter-column").replaceChildren(...(result?.columns || []).map((column, index) =>
+      new Option(column, String(index))));
+  }
+  get("evidence").hidden = !result;
+  if (!result) {
+    get("result-table").replaceChildren();
+    get("chart").replaceChildren();
+    return;
+  }
+  const visible = visibleResult(result);
+  const count = visible.rows.length;
+  get("clear-filter").hidden = !resultFilter;
+  get("row-meta").textContent = resultFilter
+    ? `${count} of ${result.rows.length} rows · ${result.columns[resultFilter.index]} = ${resultFilter.value}${result.truncated ? " · preview limit" : ""}`
+    : `${formatter.format(count)} ${count === 1 ? "row" : "rows"}${result.truncated ? " · preview limit" : ""}`;
+  get("download-results").disabled = !count;
+  get("result-table").replaceChildren(dataTable(visible));
+  const compatible = drawChart(visible, get("chart"));
+  get("show-chart").disabled = !compatible;
+  get("show-chart").title = compatible ? "" : "Chart needs up to 16 labels with nonnegative numeric values.";
+  setView(preferredView === "chart" && compatible);
 }
 
 function render(events, waiting = false) {
@@ -277,18 +315,7 @@ function render(events, waiting = false) {
   get("clarification").hidden = status !== "clarification" || !final.options?.length;
   get("clarification").replaceChildren(...(status === "clarification" ? final.options || [] : [])
     .map((option) => button(option, () => ask(option))));
-  get("evidence").hidden = !result;
-  get("download-results").disabled = !result?.rows.length;
-  if (result) {
-    const count = result.rows.length;
-    get("row-meta").textContent = `${formatter.format(count)} ${count === 1 ? "row" : "rows"}${result.truncated ? " · preview limit" : ""}`;
-    get("result-table").replaceChildren(dataTable(result));
-    renderChart(result);
-    setView(preferredView === "chart" && !get("show-chart").disabled);
-  } else {
-    get("result-table").replaceChildren();
-    get("chart").replaceChildren();
-  }
+  renderResult(result);
   get("sql").textContent = final?.sql || "-- SQL will appear here";
   get("copy-sql").disabled = !final?.sql;
   get("validation").textContent = `Validation ${final?.validation || "pending"}`;
@@ -333,6 +360,10 @@ function selectSaved(entry) {
   openedQuestion = entry;
   get("saved-selection").hidden = !entry;
   get("saved-title").textContent = entry?.name || "";
+  get("saved-definition").hidden = !entry?.verified;
+  get("saved-definition").textContent = entry?.verified
+    ? `Reviewed SQL${entry.definition ? " · " + entry.definition : ""}` : "";
+  get("pin-saved").textContent = entry?.pinned ? "Unpin" : "Pin to dashboard";
   questionInput.readOnly = Boolean(entry);
   get("examples").hidden = Boolean(entry);
   if (entry) {
@@ -361,11 +392,37 @@ function renderSavedQuestions() {
   for (const entry of savedQuestions) {
     const item = button(entry.name, () => { if (!busy) selectSaved(entry); });
     item.setAttribute("aria-current", String(entry === openedQuestion));
+    if (entry.verified) item.append(element("small", "Reviewed SQL"));
     list.append(item);
   }
 }
 
-async function ask(question, seeded = false, saved = null) {
+async function fetchRun(payload, onUpdate = () => {}) {
+  const response = await post("/api/query", {...payload, dataset: dataset.id});
+  if (!response.ok) await json(response);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  const events = [];
+  let buffer = "";
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    buffer += value;
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (line) events.push(JSON.parse(line));
+    }
+    onUpdate(events);
+  }
+  if (!terminal.has(events.at(-1)?.status)) throw new Error("The connection closed before the run finished.");
+  return events;
+}
+
+function savedPayload(entry) {
+  return {question: entry.question, mode: "offline", saved: {sql: entry.sql, references: entry.references}};
+}
+
+async function ask(question, seeded = false, saved = null, metric = null) {
   if (busy || !dataset || !question.trim()) return;
   if (!saved && openedQuestion) selectSaved(null);
   questionInput.value = question;
@@ -375,26 +432,12 @@ async function ask(question, seeded = false, saved = null) {
   renderHistory();
   render(activeEvents, true);
   try {
-    const selectedMode = saved ? "offline" : mode.value;
-    const response = await post("/api/query", {
-      question, mode: selectedMode, repair_demo: seeded, dataset: dataset.id,
-      ...(saved ? {saved: {sql: saved.sql, references: saved.references}} : {}),
+    const selectedMode = saved || metric ? "offline" : mode.value;
+    const payload = saved ? savedPayload(saved) : {question, mode: selectedMode, repair_demo: seeded, metric};
+    activeEvents = await fetchRun(payload, (events) => {
+      activeEvents = events;
+      render(events, true);
     });
-    if (!response.ok) await json(response);
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = "";
-    for (;;) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      buffer += value;
-      const lines = buffer.split("\n");
-      buffer = lines.pop();
-      for (const line of lines) {
-        if (line) activeEvents.push(JSON.parse(line));
-      }
-      render(activeEvents, true);
-    }
-    if (!terminal.has(activeEvents.at(-1)?.status)) throw new Error("The connection closed before the run finished.");
     const entry = {question, events: activeEvents, mode: selectedMode,
       time: new Date().toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})};
     history = [entry, ...history].slice(0, 8);
@@ -432,6 +475,140 @@ async function switchDataset(path, payload) {
   }
 }
 
+function persistQuestions(entries) {
+  localStorage.setItem(savedKey, JSON.stringify(entries));
+  savedQuestions = entries;
+  renderSavedQuestions();
+}
+
+function refreshMetricFields(reset = false) {
+  const columns = dataset.tables.find((table) => table.name === get("metric-table").value)?.columns || [];
+  const numeric = columns.filter((col) => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(col.type));
+  if (reset) {
+    for (const id of ["metric-measure", "metric-subtract"]) {
+      get(id).replaceChildren(...numeric.map((column) => new Option(column.name)));
+    }
+    get("metric-group").replaceChildren(new Option("None", ""),
+      ...columns.map((column) => new Option(column.name)));
+  }
+  const operation = get("metric-operation").value;
+  get("metric-measure-field").hidden = operation === "count";
+  get("metric-subtract-field").hidden = operation !== "difference";
+}
+
+async function refreshDashboard() {
+  if (busy) return;
+  const cards = get("dashboard-cards");
+  const status = get("dashboard-status");
+  const pinned = savedQuestions.filter((entry) => entry.pinned);
+  cards.replaceChildren();
+  get("refresh-dashboard").disabled = !dataset || !pinned.length;
+  if (!pinned.length) {
+    status.textContent = "Open a saved question and pin it to add a card.";
+    return;
+  }
+  if (!dataset) {
+    status.textContent = "Upload a dataset to refresh your pinned questions.";
+    return;
+  }
+  const activeName = dataset.name;
+  status.textContent = `Refreshing against ${activeName}…`;
+  get("refresh-dashboard").disabled = true;
+  setBusy(true);
+  let completed = 0;
+  try {
+    for (const entry of pinned) {
+      const card = element("section", undefined, "dashboard-card");
+      card.append(element("h3", entry.name));
+      if (entry.verified && entry.definition) card.append(element("p", entry.definition, "health-summary"));
+      const body = element("div", "Running…");
+      card.append(body);
+      cards.append(card);
+      try {
+        const events = await fetchRun(savedPayload(entry));
+        const final = events.at(-1);
+        if (final.status !== "completed") throw new Error(final.detail);
+        const result = final.result;
+        if (result.columns.length === 1 && result.rows.length === 1 && result.rows[0][0] !== null) {
+          const value = result.rows[0][0];
+          body.replaceChildren(element("strong", typeof value === "number" ? formatter.format(value) : value, "dashboard-value"));
+        } else {
+          const chart = element("div", undefined, "chart");
+          const table = element("div", undefined, "table-wrap");
+          table.append(dataTable(result));
+          body.replaceChildren(drawChart(result, chart) ? chart : table);
+          if (result.truncated) body.append(element("p", "Result preview limit reached.", "health-summary"));
+        }
+        completed++;
+      } catch (error) {
+        body.textContent = error.message;
+      }
+    }
+    status.textContent = `${completed} of ${pinned.length} cards refreshed from ${activeName}.`;
+  } finally {
+    setBusy(false);
+    get("refresh-dashboard").disabled = false;
+  }
+}
+
+get("define-metric").addEventListener("click", () => {
+  if (busy || !dataset) return;
+  get("metric-form").reset();
+  get("metric-table").replaceChildren(...dataset.tables.map((table) => new Option(table.name)));
+  refreshMetricFields(true);
+  get("metric-dialog").showModal();
+});
+get("metric-table").addEventListener("change", () => refreshMetricFields(true));
+get("metric-operation").addEventListener("change", () => refreshMetricFields());
+get("cancel-metric").addEventListener("click", () => get("metric-dialog").close());
+get("metric-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = get("metric-name").value.trim();
+  if (!name) return;
+  const metric = Object.fromEntries(["table", "operation", "measure", "subtract", "group"]
+    .map((field) => [field, get("metric-" + field).value]));
+  get("metric-dialog").close();
+  ask(name, false, null, metric);
+});
+get("filter-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const value = get("filter-value").value.trim();
+  const result = activeEvents.at(-1)?.result;
+  if (!value || !result) return;
+  const index = Number(get("filter-column").value);
+  const directMatch = result.rows.some((row) => String(row[index]).trim().toLowerCase() === value.toLowerCase());
+  resultFilter = {index, value: directMatch ? value : value.replace(/^only\s+(?:the\s+)?/i, "")};
+  renderResult(result);
+});
+get("clear-filter").addEventListener("click", () => {
+  resultFilter = null;
+  get("filter-form").reset();
+  renderResult(activeEvents.at(-1)?.result);
+  get("filter-value").focus();
+});
+get("pin-saved").addEventListener("click", () => {
+  if (busy || !openedQuestion) return;
+  const pinned = !openedQuestion.pinned;
+  if (pinned && savedQuestions.filter((entry) => entry.pinned).length >= 8) {
+    notify("The dashboard holds up to eight pinned questions.", true);
+    return;
+  }
+  const next = {...openedQuestion, pinned};
+  try {
+    persistQuestions(savedQuestions.map((entry) => entry === openedQuestion ? next : entry));
+    openedQuestion = next;
+    get("pin-saved").textContent = pinned ? "Unpin" : "Pin to dashboard";
+    renderSavedQuestions();
+  } catch {
+    notify("Could not update the dashboard in this browser.", true);
+  }
+});
+get("open-dashboard").addEventListener("click", () => {
+  if (busy) return;
+  get("dashboard-dialog").showModal();
+  refreshDashboard();
+});
+get("refresh-dashboard").addEventListener("click", refreshDashboard);
 get("question-form").addEventListener("submit", (event) => {
   event.preventDefault();
   ask(questionInput.value.trim(), false, openedQuestion);
@@ -445,8 +622,17 @@ get("close-saved").addEventListener("click", () => {
 get("save-question").addEventListener("click", () => {
   if (busy || activeEvents.at(-1)?.status !== "completed") return;
   get("save-name").value = activeEvents.at(-1).question.slice(0, 100);
+  get("save-verified").checked = false;
+  get("save-definition").value = "";
+  get("definition-label").hidden = true;
+  get("save-definition").hidden = true;
   get("save-dialog").showModal();
   get("save-name").select();
+});
+get("save-verified").addEventListener("change", () => {
+  const checked = get("save-verified").checked;
+  get("definition-label").hidden = !checked;
+  get("save-definition").hidden = !checked;
 });
 get("cancel-save").addEventListener("click", () => get("save-dialog").close());
 get("save-form").addEventListener("submit", (event) => {
@@ -454,14 +640,13 @@ get("save-form").addEventListener("submit", (event) => {
   const name = get("save-name").value.trim();
   const final = activeEvents.at(-1);
   if (!name || final?.status !== "completed") return;
-  const entry = {name, question: final.question, sql: final.sql, references: final.references};
+  const verified = get("save-verified").checked;
+  const entry = {name, question: final.question, sql: final.sql, references: final.references,
+    verified, definition: verified ? get("save-definition").value.trim() : ""};
   get("save-dialog").close();
   try {
     if (savedQuestions.length >= 100) throw new Error("This browser already holds 100 saved questions.");
-    const next = [entry, ...savedQuestions];
-    localStorage.setItem(savedKey, JSON.stringify(next));
-    savedQuestions = next;
-    renderSavedQuestions();
+    persistQuestions([entry, ...savedQuestions]);
     notify(`Saved "${name}" in this browser.`);
   } catch (error) {
     notify(`Could not save the question on this browser. ${error.message}`, true);

@@ -49,6 +49,8 @@
       <header class="topbar">
         <button class="topbar-datasets" id="toggle-dataset" type="button" aria-controls="dataset-panel" aria-expanded="false">▤ Datasets</button>
         <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> <strong>Query explorer</strong></div>
+        <div class="topbar-actions">
+        <button class="download-button" id="open-dashboard" type="button">Dashboard</button>
         <label class="mode-switch"><span>Planner</span>
           <select id="mode" aria-label="Planner mode">
             <option value="offline">Offline</option>
@@ -56,6 +58,7 @@
             <option value="model" disabled>OpenAI model</option>
           </select>
         </label>
+        </div>
       </header>
       <main class="workspace">
         <div class="main-heading">
@@ -67,9 +70,13 @@
           <div class="primary">
             <section class="card question-card" aria-labelledby="ask-label">
               <form id="question-form">
-                <label id="ask-label" for="question">Ask a question</label>
+                <div class="composer-heading">
+                  <label id="ask-label" for="question">Ask a question</label>
+                  <button id="define-metric" class="link-button" type="button">Define metric</button>
+                </div>
                 <div id="saved-selection" class="saved-selection" hidden>
-                  <strong id="saved-title"></strong>
+                  <div><strong id="saved-title"></strong><p id="saved-definition" hidden></p></div>
+                  <button id="pin-saved" class="link-button" type="button">Pin to dashboard</button>
                   <button id="close-saved" class="link-button" type="button">Ask a new question</button>
                 </div>
                 <div class="composer">
@@ -104,6 +111,13 @@
                       <button type="button" id="download-results" class="download-button" disabled>↓ CSV</button>
                     </div>
                   </div>
+                  <form id="filter-form" class="result-filter">
+                    <label for="filter-column">Filter returned rows</label>
+                    <select id="filter-column" aria-label="Filter column"></select>
+                    <input id="filter-value" aria-label="Filter value or follow-up" placeholder="e.g. Only the South" required>
+                    <button class="download-button" type="submit">Apply</button>
+                    <button class="link-button" id="clear-filter" type="button" hidden>Clear</button>
+                  </form>
                   <div id="result-table" class="table-wrap"></div>
                   <div id="chart" class="chart" hidden></div>
                 </div>
@@ -145,11 +159,46 @@
     <form id="save-form" class="dialog-body save-form">
       <label for="save-name">Name</label>
       <input id="save-name" maxlength="100" required autocomplete="off">
+      <label class="check-label"><input id="save-verified" type="checkbox"> I reviewed the SQL and results</label>
+      <label id="definition-label" for="save-definition" hidden>Metric definition</label>
+      <textarea id="save-definition" maxlength="300" rows="2" hidden></textarea>
       <div class="save-actions">
         <button id="cancel-save" class="link-button" type="button">Cancel</button>
         <button class="primary-button" type="submit">Save</button>
       </div>
     </form>
+  </dialog>
+  <dialog id="metric-dialog" aria-labelledby="metric-title">
+    <div class="panel-heading"><h2 id="metric-title">Define metric</h2></div>
+    <form id="metric-form" class="dialog-body save-form">
+      <label for="metric-name">Metric name</label><input id="metric-name" maxlength="100" required placeholder="e.g. Net revenue">
+      <label for="metric-table">Table</label><select id="metric-table" required></select>
+      <label for="metric-operation">Calculation</label>
+      <select id="metric-operation">
+        <option value="count">Count rows</option><option value="sum">Sum</option>
+        <option value="average">Average</option><option value="difference">Sum of differences</option>
+      </select>
+      <div id="metric-measure-field" hidden><label for="metric-measure">Measure</label><select id="metric-measure"></select></div>
+      <div id="metric-subtract-field" hidden><label for="metric-subtract">Subtract</label><select id="metric-subtract"></select></div>
+      <label for="metric-group">Group by (optional)</label><select id="metric-group"></select>
+      <div class="save-actions">
+        <button id="cancel-metric" class="link-button" type="button">Cancel</button>
+        <button class="primary-button" type="submit">Preview metric</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="dashboard-dialog" class="dashboard-dialog" aria-labelledby="dashboard-title">
+    <div class="panel-heading">
+      <h2 id="dashboard-title">Dashboard</h2>
+      <div class="save-actions">
+        <button id="refresh-dashboard" class="download-button" type="button">Refresh all</button>
+        <form method="dialog"><button class="link-button" type="submit">Close</button></form>
+      </div>
+    </div>
+    <div class="dialog-body">
+      <p class="health-summary" id="dashboard-status" aria-live="polite"></p>
+      <div id="dashboard-cards" class="dashboard-cards"></div>
+    </div>
   </dialog>
 </body>
 </html>

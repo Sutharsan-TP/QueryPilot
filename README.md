@@ -23,6 +23,14 @@ Upload a standalone SQLite database (`.sqlite`, `.sqlite3`, or `.db`) or up to e
 
 The browser stores the name, question, SQL, and schema references. Uploaded files and result rows are excluded from saved questions. Use **Health check** under a table in the sidebar to see its total rows, column types, and missing-value counts and percentages. The check counts SQL NULL and whitespace-only text. Saving, health checks, and replay require no language model or online API.
 
+### Reviewed metrics, follow-up filters, and dashboard
+
+- Choose **Define metric**, then pick a table and calculation. For example, choose **Sum of differences** with `revenue` and `profit`. Preview the result and inspect the SQL. Choose **Save question** and check **I reviewed the SQL and results** to keep your definition and exact SQL for future runs.
+- Use **Filter returned rows** to narrow a result table or chart. Choose a column and enter an exact value or a short follow-up like `Only the South`. The filter works on the returned preview, and CSV export uses the filtered rows. Clear it to see the original result. Saved questions retain the original SQL.
+- Open a saved question and click **Pin to dashboard**. Open **Dashboard** to see the refreshed results of up to eight pinned queries. After uploading a new CSV, open the dashboard again or click **Refresh all**. Each card validates its saved SQL against the current dataset and displays an error if its schema changed.
+
+The metric builder, result filters, and dashboard refresh use no models or online services. Saved definitions and pins stay in the browser where you created them.
+
 ### Optional local model for free-form questions
 
 Install and start [Ollama](https://ollama.com/download), then download the pretrained model once:

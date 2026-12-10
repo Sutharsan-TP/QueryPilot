@@ -51,3 +51,27 @@ class SavedQueryTests(unittest.TestCase):
         self.assertEqual(result["row_count"], 3)
         self.assertEqual([(col["type"], col["missing"]) for col in result["columns"]],
                          [("INTEGER", 1), ("TEXT", 2)])
+
+    def test_defined_metric_can_be_saved_and_refreshed_without_model(self):
+        definition = {"table": "weekly_sales", "operation": "difference", "measure": "revenue",
+                      "subtract": "refunds", "group": "region"}
+        initial = ingest(self.path / "first_week.db", [
+            ("weekly_sales.csv", b"revenue,refunds,region\n200,20,East\n80,5,West\n"),
+        ])
+        updated = ingest(self.path / "second_week.db", [
+            ("second_week.csv", b"revenue,refunds,region\n300,10,East\n180,20,West\n"),
+        ], table_name="weekly_sales")
+        with patch("workflow.local_model") as local, patch("workflow.hosted") as hosted:
+            first = list(run(initial, "Net revenue", metric=definition))[-1]
+            self.assertEqual(first["result"]["rows"], [["East", 180], ["West", 75]])
+            saved = {key: first[key] for key in ("sql", "references")}
+            second = list(run(updated, "Net revenue", saved=saved))[-1]
+            self.assertEqual(second["result"]["rows"], [["East", 290], ["West", 160]])
+            local.assert_not_called()
+            hosted.assert_not_called()
+
+    def test_metric_rejects_nonnumeric_measure(self):
+        metric = {"table": "weekly_sales", "operation": "sum", "measure": "region"}
+        events = list(run(self.original, "Invalid metric", metric=metric))
+        self.assertEqual(events[-1]["status"], "unsupported")
+        self.assertFalse(any(event["stage"] == "execute" for event in events))
