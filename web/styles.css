@@ -138,6 +138,10 @@ h2 { font-size: 14px; letter-spacing: -.01em; font-weight: 720; }
 .topbar-actions, .composer-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .composer-heading { margin-bottom: 10px; }
 .composer-heading label { margin: 0; }
+.composer-tools { display: flex; flex-wrap: wrap; gap: 8px; justify-content: end; }
+.join-fields { display: grid; grid-template-columns: minmax(100px, 1fr) minmax(0, 1fr); align-items: center; gap: 8px 12px; }
+.join-check { display: grid; gap: 7px; font-size: 13px; }
+.join-check[data-warning="true"] { color: #912649; }
 .saved-selection { flex-wrap: wrap; }
 .saved-selection p { margin-top: 4px; color: var(--muted); overflow-wrap: anywhere; }
 .result-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin: 0 0 12px; }

@@ -39,6 +39,7 @@ const savedKey = "querypilot.saved-questions.v1";
 const presetKey = "querypilot.csv-presets.v1";
 let presets = [];
 let pendingMapping = null;
+let checkedJoin = null;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -82,6 +83,8 @@ function setBusy(value) {
   }
   get("run-query").disabled = busy || !dataset;
   get("define-metric").disabled = busy || !dataset;
+  get("open-join").disabled = busy || (dataset?.tables.length || 0) < 2;
+  get("open-join").title = (dataset?.tables.length || 0) < 2 ? "Upload at least two tables to build a join." : "";
   get("open-dashboard").disabled = busy;
   get("pin-saved").disabled = busy;
   get("run-query").textContent = busy ? "Working…" : openedQuestion ? "Run saved query →" : "Run query →";
@@ -440,10 +443,11 @@ async function fetchRun(payload, onUpdate = () => {}) {
 }
 
 function savedPayload(entry) {
-  return {question: entry.question, mode: "offline", saved: {sql: entry.sql, references: entry.references}};
+  return {question: entry.question, mode: "offline", saved: {sql: entry.sql, references: entry.references},
+    ...(entry.join ? {join: entry.join} : {})};
 }
 
-async function ask(question, seeded = false, saved = null, metric = null, followup = null) {
+async function ask(question, seeded = false, saved = null, metric = null, followup = null, join = null) {
   if (busy || !dataset || !question.trim()) return;
   if ((!saved || followup) && openedQuestion) selectSaved(null);
   questionInput.value = question;
@@ -453,9 +457,10 @@ async function ask(question, seeded = false, saved = null, metric = null, follow
   renderHistory();
   render(activeEvents, true);
   try {
-    const selectedMode = saved || metric ? "offline" : mode.value;
+    const selectedMode = saved || metric || join ? "offline" : mode.value;
     const payload = saved ? savedPayload(saved) : {question, mode: selectedMode, repair_demo: seeded, metric};
     if (followup) payload.followup = followup;
+    if (join) payload.join = join;
     activeEvents = await fetchRun(payload, (events) => {
       activeEvents = events;
       render(events, true);
@@ -697,6 +702,97 @@ get("open-dashboard").addEventListener("click", () => {
   refreshDashboard();
 });
 get("refresh-dashboard").addEventListener("click", refreshDashboard);
+const joinFields = {
+  left: "join-left", right: "join-right", left_key: "join-left-key", right_key: "join-right-key",
+  kind: "join-kind", group: "join-group", measure: "join-measure",
+};
+
+function joinDefinition() {
+  return Object.fromEntries(Object.entries(joinFields).map(([key, id]) => [key, get(id).value]));
+}
+
+function resetJoinCheck() {
+  checkedJoin = null;
+  get("run-join").disabled = true;
+  get("join-check-result").replaceChildren();
+  get("join-check-result").dataset.warning = "false";
+}
+
+function populateJoinColumns() {
+  const {left, right} = joinDefinition();
+  const leftColumns = dataset.tables.find((table) => table.name === left).columns;
+  const rightColumns = dataset.tables.find((table) => table.name === right).columns;
+  for (const [id, columns] of [["join-left-key", leftColumns], ["join-right-key", rightColumns],
+    ["join-group", rightColumns]]) {
+    get(id).replaceChildren(...columns.map((column) => new Option(column.name)));
+  }
+  const common = leftColumns.find((column) => rightColumns.some((rightCol) => rightCol.name === column.name));
+  if (common) get("join-left-key").value = get("join-right-key").value = common.name;
+  const label = rightColumns.find((column) => /TEXT|CHAR|CLOB/i.test(column.type));
+  if (label) get("join-group").value = label.name;
+  get("join-measure").replaceChildren(new Option("Count rows", ""),
+    ...leftColumns.filter((column) => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(column.type))
+      .map((column) => new Option("Sum " + column.name, column.name)));
+}
+
+get("open-join").addEventListener("click", () => {
+  if (busy || (dataset?.tables.length || 0) < 2) return;
+  get("join-form").reset();
+  for (const id of ["join-left", "join-right"]) {
+    get(id).replaceChildren(...dataset.tables.map((table) => new Option(table.name)));
+  }
+  get("join-right").selectedIndex = 1;
+  populateJoinColumns();
+  resetJoinCheck();
+  get("join-dialog").showModal();
+});
+get("close-join").addEventListener("click", () => get("join-dialog").close());
+get("join-form").addEventListener("change", (event) => {
+  if ([get("join-left"), get("join-right")].includes(event.target)) populateJoinColumns();
+  resetJoinCheck();
+});
+get("join-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (busy || !dataset) return;
+  const join = joinDefinition();
+  resetJoinCheck();
+  setBusy(true);
+  get("check-join").disabled = true;
+  const output = get("join-check-result");
+  output.textContent = "Checking for unmatched rows and duplicate matches…";
+  try {
+    const stats = await json(await post("/api/join-check", {dataset: dataset.id, join}));
+    if (!get("join-dialog").open || JSON.stringify(joinDefinition()) !== JSON.stringify(join)) return;
+    const status = element("p", `${stats.total} source rows · ${stats.unmatched} unmatched`);
+    output.replaceChildren(status);
+    if (stats.duplicate) {
+      output.dataset.warning = "true";
+      output.append(element("strong", `Duplicate lookup matches affect ${stats.duplicate} source rows and would add ${stats.extra_rows} joined rows. Totals are blocked.`));
+    } else {
+      output.append(element("p", "No duplicate matches. The summary can run."));
+      checkedJoin = join;
+      get("run-join").disabled = false;
+    }
+    if (stats.examples) {
+      const table = element("div", undefined, "table-wrap");
+      table.append(dataTable(stats.examples));
+      output.append(element("strong", "Unmatched keys (up to 10)"), table);
+    }
+  } catch (error) {
+    output.dataset.warning = "true";
+    output.textContent = error.message;
+  } finally {
+    get("check-join").disabled = false;
+    setBusy(false);
+  }
+});
+get("run-join").addEventListener("click", () => {
+  if (busy || !checkedJoin) return;
+  const join = checkedJoin;
+  const metric = join.measure ? `Total ${join.measure}` : "Count rows";
+  get("join-dialog").close();
+  ask(`${metric} in ${join.left} by ${join.right}.${join.group}`.slice(0, 600), false, null, null, null, join);
+});
 get("print-dashboard").addEventListener("click", () => {
   if (busy) return;
   const cards = get("dashboard-cards").cloneNode(true);
@@ -759,6 +855,7 @@ get("save-form").addEventListener("submit", (event) => {
   if (!name || final?.status !== "completed") return;
   const verified = get("save-verified").checked;
   const entry = {name, question: final.question, sql: final.sql, references: final.references,
+    ...(final.join ? {join: final.join} : {}),
     verified, definition: verified ? get("save-definition").value.trim() : ""};
   get("save-dialog").close();
   try {

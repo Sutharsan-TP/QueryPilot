@@ -88,7 +88,10 @@
               <form id="question-form">
                 <div class="composer-heading">
                   <label id="ask-label" for="question">Ask a question</label>
-                  <button id="define-metric" class="link-button" type="button">Define metric</button>
+                  <div class="composer-tools">
+                    <button id="open-join" class="link-button" type="button">Join tables</button>
+                    <button id="define-metric" class="link-button" type="button">Define metric</button>
+                  </div>
                 </div>
                 <div id="saved-selection" class="saved-selection" hidden>
                   <div><strong id="saved-title"></strong><p id="saved-definition" hidden></p></div>
@@ -270,6 +273,27 @@
       <form method="dialog"><button class="link-button" type="submit">Close</button></form>
     </div>
     <div id="comparison-body" class="dialog-body"></div>
+  </dialog>
+  <dialog id="join-dialog" aria-labelledby="join-title">
+    <div class="panel-heading"><h2 id="join-title">Join tables</h2></div>
+    <form id="join-form" class="dialog-body save-form">
+      <div class="join-fields">
+        <label for="join-left">First table</label><select id="join-left"></select>
+        <label for="join-right">Lookup table</label><select id="join-right"></select>
+        <label for="join-left-key">First-table key</label><select id="join-left-key"></select>
+        <label for="join-right-key">Lookup key</label><select id="join-right-key"></select>
+        <label for="join-kind">Include</label>
+        <select id="join-kind"><option value="left">All first-table rows</option><option value="inner">Matched rows only</option></select>
+        <label for="join-group">Group by lookup column</label><select id="join-group"></select>
+        <label for="join-measure">Measure from first table</label><select id="join-measure"></select>
+      </div>
+      <div id="join-check-result" class="join-check" aria-live="polite"></div>
+      <div class="save-actions">
+        <button id="close-join" class="link-button" type="button">Close</button>
+        <button id="check-join" class="download-button" type="submit">Check join</button>
+        <button id="run-join" class="primary-button" type="button" disabled>Run summary</button>
+      </div>
+    </form>
   </dialog>
   <section id="print-report" aria-label="Printable QueryPilot dashboard"></section>
 </body>

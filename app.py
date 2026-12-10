@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from database import MAX_UPLOAD, QueryError, PolicyError, health, ingest, open_csv, preview
+from joins import check_join
 from planner import model_enabled, seed
 from workflow import compile_langgraph, run
 
@@ -149,7 +150,7 @@ class Handler(BaseHTTPRequestHandler):
             self.error(403, "Use the local QueryPilot address.")
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers"}:
+        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers", "/api/join-check"}:
             self.error(404, "This action is unavailable.")
             return
         try:
@@ -161,6 +162,17 @@ class Handler(BaseHTTPRequestHandler):
             with self.workspace.lock:
                 if path == "/api/query":
                     self.ask(payload)
+                    return
+                if path == "/api/join-check":
+                    dataset = self.workspace.dataset
+                    if not dataset or payload.get("dataset") != dataset.path.stem:
+                        self.error(409, "The active dataset changed. Reopen the join builder.")
+                        return
+                    if not isinstance(payload.get("join"), dict):
+                        raise ValueError("Choose a join definition.")
+                    sql, stats = check_join(dataset, payload["join"], include_examples=True)
+                    self.workspace.last_access = monotonic()
+                    self.send_json({"sql": sql, **stats})
                     return
                 if path == "/api/sample":
                     self.workspace.replace(self.workspace.sample)
@@ -193,7 +205,7 @@ class Handler(BaseHTTPRequestHandler):
             self.error(400, "Save the upload as UTF-8 CSV and try again.")
         except (csv.Error, sqlite3.Error, binascii.Error):
             self.error(400, "The file is malformed or exceeds a supported SQLite or CSV limit.")
-        except ValueError as error:
+        except (ValueError, QueryError, PolicyError) as error:
             self.error(400, str(error))
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
@@ -205,6 +217,7 @@ class Handler(BaseHTTPRequestHandler):
         saved = payload.get("saved")
         metric = payload.get("metric")
         followup = payload.get("followup")
+        join = payload.get("join")
         seeded = payload.get("repair_demo") is True
         if not dataset:
             self.error(409, "Load a dataset before asking a question.")
@@ -229,6 +242,11 @@ class Handler(BaseHTTPRequestHandler):
         if followup is not None and (not saved or not isinstance(followup, dict)):
             self.error(400, "Choose a source query and a follow-up filter.")
             return
+        if join is not None:
+            if metric is not None or followup is not None or not isinstance(join, dict):
+                self.error(400, "Use a join definition on its own.")
+                return
+            mode, seeded = "offline", False
         if mode not in ("offline", "ollama", "model") or (mode == "model" and not model_enabled()):
             self.error(400, "This planner mode is unavailable.")
             return
@@ -239,7 +257,8 @@ class Handler(BaseHTTPRequestHandler):
         self.headers_for(200, "application/x-ndjson; charset=utf-8")
         final = None
         try:
-            for event in run(dataset, question.strip(), mode, seeded, self.workspace.graph, saved=saved, metric=metric, followup=followup):
+            for event in run(dataset, question.strip(), mode, seeded, self.workspace.graph,
+                             saved=saved, metric=metric, followup=followup, join=join):
                 final = event
                 self.wfile.write((json.dumps(event, ensure_ascii=True) + "\n").encode("ascii"))
                 self.wfile.flush()

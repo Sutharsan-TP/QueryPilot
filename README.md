@@ -45,6 +45,12 @@ The metric builder, result filters, and dashboard refresh use no models or onlin
 - Open **Dashboard**, refresh the cards, and choose **Print report**. The print view includes the active dataset, report time, results, reviewed metric definitions, and SQL for each card. Choose a printer or **Save as PDF** in your browser.
 - In a query result, open **Follow up · rerun SQL**, choose a source column, and enter an exact value such as `Only the South` for the `region` column. QueryPilot adds the predicate before grouping, ranking, and limiting rows, then validates and reruns the SQL locally. This works with simple single-table SELECTs. Text comparisons follow SQLite's equality rules. To return to the original query, open it from **Recent runs**.
 
+### Join two tables visually
+
+Upload both CSVs and choose **Join tables**. Select a detail table first and a lookup table second. Choose the key on each side, a lookup column to group by, and either a row count or the sum of a numeric detail column. **Check join** reports unmatched rows and previews their keys. If a detail row matches multiple lookup rows, QueryPilot reports the extra copies and blocks the summary. Repeated keys in the first table are valid when each detail row has at most one lookup match.
+
+Try `evaluation/fixtures/work_orders.csv` and `evaluation/fixtures/crews.csv`. Use `work_orders` first, `crews` as the lookup, `crew_id` on both sides, and `crew_name` for grouping. Summing `labor_hours` should return Juniper 13, Cedar 9, Maple 8, and Birch 6. Saved join queries repeat the duplicate check on replacement data, including when refreshed on a dashboard. All checks run locally in SQLite. Large joins that exceed the query time limit stop without producing a summary.
+
 ### Optional local model for free-form questions
 
 Install and start [Ollama](https://ollama.com/download), then download the pretrained model once:

@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from database import Dataset, PolicyError, QueryError, execute, validate
 from followup import filtered_sql
+from joins import check_join
 from metrics import metric_plan
 from planner import OLLAMA_MODEL, ProviderError, hosted, local_model, offline
 
@@ -37,6 +38,7 @@ class State(TypedDict, total=False):
     saved: dict | None
     metric: dict | None
     followup: dict | None
+    join: dict | None
     references: list
 
 
@@ -48,6 +50,19 @@ def resolve(state):
 
 def plan(state):
     question = state["question"]
+    if state.get("join") is not None:
+        try:
+            sql, stats = check_join(state["dataset"], state["join"])
+        except (ValueError, PolicyError, QueryError) as error:
+            return {"stage": "plan", "status": "rejected", "detail": str(error)}
+        if stats["duplicate"]:
+            return {"stage": "plan", "status": "rejected",
+                    "detail": f"Duplicate matches affect {stats['duplicate']} source rows and would add {stats['extra_rows']} joined rows. Totals were blocked."}
+        if state.get("saved") and sql != state["saved"]["sql"]:
+            return {"stage": "plan", "status": "rejected",
+                    "detail": "The generated join no longer matches the saved SQL. Build and save the join again."}
+        return {"stage": "plan", "status": "running", "sql": sql,
+                "detail": f"Join checked: {stats['total']} source rows, {stats['unmatched']} without a match, no duplicate matches."}
     if state.get("saved"):
         if state.get("followup") is not None:
             saved = state["saved"]
@@ -224,18 +239,22 @@ def graph_states(graph, initial):
         yield from graph.stream(initial, stream_mode="values")
 
 
-def run(dataset, question, mode="offline", seeded=False, graph=None, saved=None, metric=None, followup=None):
+def run(dataset, question, mode="offline", seeded=False, graph=None, saved=None, metric=None, followup=None, join=None):
     initial = {"dataset": dataset, "question": question, "mode": mode, "seeded": seeded,
                "request_id": uuid4().hex[:12], "started": perf_counter(), "attempts": 0,
-               "validation": "not run", "execution": "not run", "saved": saved, "metric": metric, "followup": followup}
+               "validation": "not run", "execution": "not run", "saved": saved, "metric": metric,
+               "followup": followup, "join": join}
     states = graph_states(graph, initial) if graph else local_states(initial)
     for state in states:
         if "stage" not in state:
             continue
         event = {key: value for key, value in state.items()
-                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result", "saved", "references", "metric", "followup"}}
+                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result",
+                                "saved", "references", "metric", "followup", "join"}}
         event["elapsed_ms"] = round((perf_counter() - state["started"]) * 1000, 2)
         if state["status"] == "completed":
             event["result"] = state["result"]
             event["references"] = state["references"]
+            if state["join"] is not None:
+                event["join"] = state["join"]
         yield event
