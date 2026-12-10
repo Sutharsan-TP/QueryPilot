@@ -1189,6 +1189,7 @@ const services = {
 };
 const dataTools = [get("dataset-tools"), document.querySelector(".schema-section")];
 const libraryTools = [get("question-library"), document.querySelector(".history-section")];
+const chartStorageKey = "querypilot.reportCharts.v1";
 const motionPreference = matchMedia("(prefers-reduced-motion: no-preference)");
 const navMarker = element("span", undefined, "nav-marker");
 navMarker.setAttribute("aria-hidden", "true");
@@ -1250,6 +1251,7 @@ function showService() {
   if (key === "analytics") mountAnalytics();
   if (key === "data") content.append(...dataTools);
   if (key === "library") content.append(...libraryTools);
+  if (key === "reports") renderReportCharts(content);
   revealService(get(key === "querypilot" ? "analysis-page" : "service-page"),
     document.querySelector(".workspace-nav [aria-current]"), previousBounds);
   document.title = services[key][0] + " | QueryPilot Workplace";
@@ -1272,6 +1274,7 @@ function mountAnalytics() {
   const table = get("analytics-table");
   const group = get("analytics-group");
   const measure = get("analytics-measure");
+  const chartType = get("analytics-type");
   form.hidden = !dataset;
   if (!dataset) {
     const link = element("a", "Open Data");
@@ -1294,6 +1297,12 @@ function mountAnalytics() {
   populateColumns();
   form.querySelector("button").disabled = busy;
   table.addEventListener("change", populateColumns);
+  chartType.addEventListener("change", () => {
+    const trend = chartType.value === "line";
+    get("analytics-group-label").textContent = trend ? "Date column" : "Break down by";
+    const dateField = [...group.options].find(option => /date|time/i.test(option.value));
+    if (trend && dateField) group.value = dateField.value;
+  });
   form.addEventListener("change", () => {
     output.replaceChildren();
     status.textContent = "Build the chart to apply your selections.";
@@ -1312,7 +1321,23 @@ function mountAnalytics() {
     try {
       const final = (await fetchRun({question: "Build analytics chart", mode: "offline", metric})).at(-1);
       if (final.status !== "completed") throw new Error(final.detail || "Could not calculate this metric.");
-      renderAnalytics(final.result, title, output, status);
+      const chart = {type: chartType.value, title, source: dataset.name, result: final.result};
+      if (showAnalyticsChart(chart, output, status)) {
+        output.append(button("Pin chart to Reports", () => {
+          try {
+            const charts = readReportCharts();
+            if (charts.some(item => JSON.stringify(item) === JSON.stringify(chart))) {
+              status.textContent = "This chart is already pinned.";
+              return;
+            }
+            if (charts.length >= 8) throw new Error("Reports holds up to eight chart snapshots.");
+            localStorage.setItem(chartStorageKey, JSON.stringify([...charts, chart]));
+            status.textContent = "Chart snapshot pinned to Reports.";
+          } catch (error) {
+            status.textContent = error.message || "Could not save the chart in this browser.";
+          }
+        }, "download-button analytics-pin"));
+      }
     } catch (error) {
       status.textContent = error.message;
     } finally {
@@ -1359,4 +1384,108 @@ function renderAnalytics(result, title, output, status) {
   details.append(element("summary", "View chart data"), table);
   card.append(element("h2", title), bars, selection, details);
   output.append(card);
+}
+
+function readReportCharts() {
+  const charts = JSON.parse(localStorage.getItem(chartStorageKey) || "[]");
+  return Array.isArray(charts) ? charts : [];
+}
+
+function renderReportCharts(container) {
+  const section = element("section", undefined, "report-charts");
+  section.append(element("h2", "Pinned charts"));
+  try {
+    const charts = readReportCharts();
+    if (!charts.length) section.append(element("p", "Pin a chart in Analytics to see it here."));
+    for (const [index, chart] of charts.entries()) {
+      const card = element("article");
+      const status = element("p", undefined, "analytics-status");
+      card.append(element("p", chart.source + " · Saved snapshot", "analytics-status"));
+      showAnalyticsChart(chart, card, status);
+      card.append(status, button("Remove pinned chart", () => {
+        try {
+          localStorage.setItem(chartStorageKey, JSON.stringify(readReportCharts().filter((_, i) => i !== index)));
+          section.remove();
+          renderReportCharts(container);
+        } catch {
+          status.textContent = "Could not remove this chart from browser storage.";
+        }
+      }, "download-button analytics-pin"));
+      section.append(card);
+    }
+  } catch {
+    section.append(element("p", "Could not read pinned charts from browser storage."));
+  }
+  container.append(section);
+}
+
+function showAnalyticsChart(chart, output, status) {
+  const {type, title, result} = chart;
+  if (type !== "line") {
+    renderAnalytics(result, title, output, status);
+    return Boolean(output.querySelector(".analytics-bars"));
+  }
+
+  const points = [];
+  for (const [label, value] of result.rows) {
+    if (label === null || value === null) continue;
+    const time = typeof label === "string" && /^\d{4}-\d{2}-\d{2}$/.test(label) ? Date.parse(label) : NaN;
+    if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== label || !Number.isFinite(value)) {
+      status.textContent = "Choose a date column with YYYY-MM-DD values and a numeric measure.";
+      return false;
+    }
+    points.push({label, time, value});
+  }
+  if (result.truncated || points.length < 2) {
+    status.textContent = result.truncated ? "The query returned a partial series. Choose a date column with fewer distinct dates."
+      : "A trend line needs at least two dates with numeric values.";
+    return false;
+  }
+  points.sort((a, b) => a.time - b.time);
+  const card = element("section", undefined, "analytics-card");
+  const canvas = element("canvas", undefined, "trend-chart");
+  canvas.width = 840;
+  canvas.height = 290;
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute("aria-label", title + ", " + points[0].label + " to " + points.at(-1).label);
+  const context = canvas.getContext("2d");
+  const min = Math.min(...points.map(point => point.value));
+  const max = Math.max(...points.map(point => point.value));
+  const left = 86, right = 810, top = 22, bottom = 245;
+  const scale = Math.max(Math.abs(min), Math.abs(max), 1);
+  const spread = max / scale - min / scale;
+  const elapsed = points.at(-1).time - points[0].time;
+  context.font = "14px system-ui";
+  context.fillStyle = "#254940";
+  for (let tick = 0; tick <= 4; tick++) {
+    const fraction = tick / 4;
+    const y = top + fraction * (bottom - top);
+    context.strokeStyle = "#d7e7df";
+    context.beginPath();
+    context.moveTo(left, y);
+    context.lineTo(right, y);
+    context.stroke();
+    if (spread || tick === 2) context.fillText(formatter.format(max * (1 - fraction) + min * fraction), 5, y + 4, left - 12);
+  }
+  context.strokeStyle = "#16765b";
+  context.lineWidth = 3;
+  context.beginPath();
+  for (const [index, point] of points.entries()) {
+    const x = left + (point.time - points[0].time) / elapsed * (right - left);
+    const y = spread ? bottom - (point.value / scale - min / scale) / spread * (bottom - top) : (top + bottom) / 2;
+    if (index === 0) context.moveTo(x, y);
+    else context.lineTo(x, y);
+  }
+  context.stroke();
+  context.fillText(points[0].label, left, 272);
+  context.textAlign = "right";
+  context.fillText(points.at(-1).label, right, 272);
+  const details = element("details");
+  const table = element("div", undefined, "table-wrap");
+  table.append(dataTable({columns: [result.columns[0], "Value"], rows: points.map(p => [p.label, p.value])}));
+  details.append(element("summary", "View chart data"), table);
+  card.append(element("h2", title), canvas, details);
+  output.append(card);
+  status.textContent = points.length + " dates shown in chronological order.";
+  return true;
 }

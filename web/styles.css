@@ -373,3 +373,9 @@ body[data-service] .topbar { flex-wrap:wrap; gap:8px; }
   @keyframes veil-arrive { from { opacity:0; } }
   @keyframes bar-arrive { from { transform:scaleX(0); } to { transform:scaleX(1); } }
 }
+
+.trend-chart { display:block; width:100%; height:auto; margin:10px 0; }
+.analytics-pin { margin-top:10px; }
+.report-charts { display:grid; gap:16px; margin:18px 0; }
+.report-charts article { min-width:0; }
+.report-charts article > p { margin:7px 0; }

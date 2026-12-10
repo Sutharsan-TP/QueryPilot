@@ -195,7 +195,8 @@
       <form id="analytics-form">
         <label>Table<select id="analytics-table" required></select></label>
         <label>Measure<select id="analytics-measure"></select></label>
-        <label>Break down by<select id="analytics-group" required></select></label>
+        <label><span id="analytics-group-label">Break down by</span><select id="analytics-group" required></select></label>
+        <label>Chart type<select id="analytics-type"><option value="bar">Bars</option><option value="line">Trend line</option></select></label>
         <button class="primary-button">Build chart</button>
       </form>
       <p class="analytics-status" id="analytics-status" role="status"></p>
