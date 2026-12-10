@@ -39,6 +39,67 @@ METRICS = {
     "profit": ("SUM(profit)", "profit"),
     "order count": ("COUNT(*)", "orders"),
 }
+AGGREGATES = {"total": "SUM", "sum": "SUM", "average": "AVG",
+              "minimum": "MIN", "maximum": "MAX"}
+
+
+def find_column(table, name):
+    return next((column for column in table["columns"]
+                 if column["name"].casefold() == name.strip().casefold()), None)
+
+
+def numeric_column(column):
+    return bool(re.search(r"INT|REAL|FLOA|DOUB|DEC|NUM", column["type"], re.I))
+
+
+def grouped_or_filtered(question, tables):
+    pattern = (
+        r"(count rows|(?:total|sum|average|minimum|maximum) .+?)"
+        r"(?: by (.+?))? in (.+?)(?: where (.+?)\s*=\s*'((?:[^']|'')*)')?\s*[?.!]?"
+    )
+    match = re.fullmatch(pattern, question.strip(), re.I)
+    if not match:
+        return None
+    metric, group, table_name, filter_name, filter_value = match.groups()
+    if not group and not filter_name:
+        return None
+    table = tables.get(table_name.strip().casefold())
+    if not table:
+        return {"status": "unsupported", "plan": "That table is missing from the active dataset."}
+
+    if metric.casefold() == "count rows":
+        expression, alias = "COUNT(*)", "row_count"
+    else:
+        verb, measure_name = metric.split(maxsplit=1)
+        operation = AGGREGATES[verb.casefold()]
+        measure = find_column(table, measure_name)
+        if not measure:
+            return {"status": "unsupported", "plan": "The measure column is missing from the referenced table."}
+        if operation in {"SUM", "AVG"} and not numeric_column(measure):
+            return {"status": "unsupported", "plan": "That aggregate requires a numeric column."}
+        expression = f"{operation}({quote(measure['name'])})"
+        alias = f"{operation.lower()}_value"
+
+    projection, grouping, predicate = "", "", ""
+    operation_plan = f"Compute {metric} in {table['name']}"
+    if group:
+        dimension = find_column(table, group)
+        if not dimension:
+            return {"status": "unsupported", "plan": "The grouping column is missing from the referenced table."}
+        dimension_sql = quote(dimension["name"])
+        projection = f"{dimension_sql}, "
+        grouping = f"\nGROUP BY {dimension_sql}\nORDER BY 2 DESC, 1"
+        operation_plan += f", grouped by {dimension['name']}"
+    if filter_name:
+        field = find_column(table, filter_name)
+        if not field:
+            return {"status": "unsupported", "plan": "The filter column is missing from the referenced table."}
+        # The full-match grammar permits only ordinary characters or doubled
+        # single quotes inside the literal, keeping it one SQLite string.
+        predicate = f"\nWHERE {quote(field['name'])} = '{filter_value}'"
+        operation_plan += f", filtered by {field['name']}"
+    return candidate(operation_plan + ".", f"SELECT {projection}{expression} AS {alias}"
+                     f"\nFROM {quote(table['name'])}{predicate}{grouping}")
 
 
 def seed(path):
@@ -103,6 +164,10 @@ def offline(question, dataset):
                              "WHERE order_date >= '2026-07-01' AND order_date < '2026-10-01'\n"
                              "GROUP BY category\nORDER BY revenue DESC, category\nLIMIT 1")
 
+    grouped_result = grouped_or_filtered(question, tables)
+    if grouped_result is not None:
+        return grouped_result
+
     count = re.fullmatch(r"(?:count rows in|how many rows (?:are there )?in) (.+)", normalized)
     sample = re.fullmatch(r"(?:show(?: the)? first|preview) ([1-9][0-9]?) rows (?:in|from) (.+)", normalized)
     aggregate = re.fullmatch(r"(?:what is (?:the )?)?(total|sum|average|minimum|maximum) (.+) (?:in|from) (.+)", normalized)
@@ -126,19 +191,16 @@ def offline(question, dataset):
             columns = ", ".join(quote(column["name"]) for column in table["columns"])
             return candidate(f"Preview up to {sample[1]} rows in SQLite's scan order.",
                              f"SELECT {columns} FROM {table_sql} LIMIT {int(sample[1])}")
-        measure = next((column for column in table["columns"]
-                        if column["name"].casefold() == aggregate[2]), None)
+        measure = find_column(table, aggregate[2])
         if not measure:
             return {"status": "unsupported", "plan": "That column is missing from the referenced table."}
-        operation = {"total": "SUM", "sum": "SUM", "average": "AVG",
-                     "minimum": "MIN", "maximum": "MAX"}[aggregate[1]]
-        if operation in {"SUM", "AVG"} and not re.search(
-                r"INT|REAL|FLOA|DOUB|DEC|NUM", measure["type"], re.I):
+        operation = AGGREGATES[aggregate[1]]
+        if operation in {"SUM", "AVG"} and not numeric_column(measure):
             return {"status": "unsupported", "plan": "That aggregate requires a numeric column."}
         return candidate(f"Compute {aggregate[1]} of {measure['name']} in {table['name']}.",
                          f"SELECT {operation}({quote(measure['name'])}) AS {operation.lower()}_value FROM {table_sql}")
     return {"status": "unsupported",
-            "plan": "The offline planner supports table counts, previews, simple aggregates, and the retail examples. Try an example or enable the model adapter."}
+            "plan": "The offline planner supports counts, previews, aggregates, grouping, and exact-match filters. Try an example for the active dataset."}
 
 
 class ProviderError(Exception):

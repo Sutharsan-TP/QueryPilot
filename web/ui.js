@@ -125,6 +125,8 @@ function setExamples() {
       [`Show first 5 rows in ${table.name}`, "Preview 5 rows"]];
     const numeric = table.columns.find((col) => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(col.type));
     if (numeric) examples.push([`Average ${numeric.name} in ${table.name}`, `Average ${numeric.name}`]);
+    const category = table.columns.find((col) => /CHAR|CLOB|TEXT/i.test(col.type));
+    if (category) examples.push([`Count rows by ${category.name} in ${table.name}`, `Count by ${category.name}`]);
   }
   get("examples").replaceChildren(...examples.map(([question, label]) =>
     button(label, () => ask(question))));
