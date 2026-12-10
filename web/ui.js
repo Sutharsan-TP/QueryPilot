@@ -1,5 +1,7 @@
 "use strict";
 
+import {canCompare, comparePeriods} from "./period.mjs";
+
 const get = (id) => document.getElementById(id);
 const questionInput = get("question");
 const mode = get("mode");
@@ -34,6 +36,9 @@ let savedQuestions = [];
 let resultFilter = null;
 let renderedResult = null;
 const savedKey = "querypilot.saved-questions.v1";
+const presetKey = "querypilot.csv-presets.v1";
+let presets = [];
+let pendingMapping = null;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -72,7 +77,7 @@ function post(path, body) {
 
 function setBusy(value) {
   busy = value;
-  for (const id of ["load-sample", "file-picker", "remove-dataset", "mode", "repair-demo"]) {
+  for (const id of ["load-sample", "file-picker", "remove-dataset", "mode", "repair-demo", "csv-preset", "save-preset"]) {
     get(id).disabled = busy;
   }
   get("run-query").disabled = busy || !dataset;
@@ -165,6 +170,7 @@ function setDataset(data) {
   get("dataset-kind").textContent = dataset?.sample ? "Synthetic retail dataset" : dataset ? "Uploaded dataset" : "";
   get("table-count").textContent = dataset ? dataset.tables.length + " table" + (dataset.tables.length === 1 ? "" : "s") : "";
   get("remove-dataset").hidden = !dataset;
+  get("save-preset").hidden = !dataset?.single_csv;
   get("repair-demo").hidden = !dataset?.sample;
   get("question").placeholder = dataset?.sample ? sampleQuestion : "Count rows in a table";
   const schema = get("schema");
@@ -316,6 +322,7 @@ function render(events, waiting = false) {
   get("clarification").replaceChildren(...(status === "clarification" ? final.options || [] : [])
     .map((option) => button(option, () => ask(option))));
   renderResult(result);
+  renderPeriodActions();
   get("sql").textContent = final?.sql || "-- SQL will appear here";
   get("copy-sql").disabled = !final?.sql;
   get("validation").textContent = `Validation ${final?.validation || "pending"}`;
@@ -459,7 +466,7 @@ function base64(bytes) {
   return btoa(binary);
 }
 
-async function switchDataset(path, payload) {
+async function switchDataset(path, payload, onError = (error) => notify(error.message, true)) {
   setBusy(true);
   notify(path === "/api/dataset" ? "Importing dataset…" : "");
   try {
@@ -468,8 +475,11 @@ async function switchDataset(path, payload) {
     setDataset(result);
     if (!openedQuestion) questionInput.value = "";
     notify(result.dataset?.warnings.join(" ") || "");
+    return true;
   } catch (error) {
-    notify(error.message, true);
+    notify();
+    onError(error);
+    return false;
   } finally {
     setBusy(false);
   }
@@ -479,6 +489,64 @@ function persistQuestions(entries) {
   localStorage.setItem(savedKey, JSON.stringify(entries));
   savedQuestions = entries;
   renderSavedQuestions();
+}
+
+function currentPeriodResult() {
+  const final = activeEvents.at(-1);
+  return openedQuestion && final?.status === "completed" && final.sql === openedQuestion.sql
+    ? final.result : null;
+}
+
+function renderPeriodActions() {
+  const result = currentPeriodResult();
+  const baseline = openedQuestion?.baseline;
+  get("period-actions").hidden = !result;
+  get("save-baseline").disabled = !canCompare(result);
+  get("compare-periods").disabled = !baseline || !canCompare(result);
+  get("baseline-caption").textContent = !result ? "" : !canCompare(result)
+    ? "Use a single numeric total or up to 100 unique groups with one numeric measure."
+    : baseline ? `Baseline: ${baseline.label}` : "Save this period before uploading the next CSV.";
+}
+
+function renderPresets(selected = "") {
+  get("csv-preset").replaceChildren(new Option("No preset", ""),
+    ...presets.map((preset, index) => new Option(preset.name, String(index))));
+  get("csv-preset").value = selected;
+}
+
+function storePresets(next, selected) {
+  localStorage.setItem(presetKey, JSON.stringify(next));
+  presets = next;
+  renderPresets(selected);
+}
+
+async function mapPreset(file, preset) {
+  setBusy(true);
+  try {
+    const files = [{name: file.name, data: base64(new Uint8Array(await file.arrayBuffer()))}];
+    const {headers} = await json(await post("/api/csv-headers", {files}));
+    const fields = get("mapping-fields");
+    fields.replaceChildren();
+    const inputs = preset.columns.map(({target, type, source}, index) => {
+      const label = element("label", `${target} (${type})`);
+      label.htmlFor = "mapping-column-" + index;
+      const select = element("select");
+      select.id = label.htmlFor;
+      select.required = true;
+      select.append(new Option("Choose incoming column", ""), ...headers.map((header) => new Option(header)));
+      select.value = headers.includes(source) ? source : headers.includes(target) ? target : "";
+      fields.append(label, select);
+      return {target, type, select};
+    });
+    pendingMapping = {files, preset, inputs};
+    get("mapping-caption").textContent = `${file.name} → ${preset.table}. Review the headers. A successful import remembers your confirmed mappings.`;
+    get("mapping-error").hidden = true;
+    get("mapping-dialog").showModal();
+  } catch (error) {
+    notify(error.message, true);
+  } finally {
+    setBusy(false);
+  }
 }
 
 function refreshMetricFields(reset = false) {
@@ -658,6 +726,116 @@ questionInput.addEventListener("keydown", (event) => {
     get("question-form").requestSubmit();
   }
 });
+get("save-preset").addEventListener("click", () => {
+  if (busy || !dataset?.single_csv) return;
+  get("preset-name").value = dataset.tables[0].name;
+  get("preset-dialog").showModal();
+  get("preset-name").select();
+});
+get("cancel-preset").addEventListener("click", () => get("preset-dialog").close());
+get("preset-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = get("preset-name").value.trim();
+  if (!name || !dataset?.single_csv) return;
+  const table = dataset.tables[0];
+  const preset = {name, table: table.name, columns: table.columns.map((col) =>
+    ({source: col.original, target: col.name, type: col.type}))};
+  get("preset-dialog").close();
+  try {
+    const next = [...presets.filter((item) => item.name !== name), preset];
+    storePresets(next, String(next.length - 1));
+    notify(`Saved CSV preset "${name}".`);
+  } catch {
+    notify("This browser could not store the CSV preset.", true);
+  }
+});
+get("cancel-mapping").addEventListener("click", () => get("mapping-dialog").close());
+get("mapping-dialog").addEventListener("close", () => { pendingMapping = null; });
+get("mapping-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (busy || !pendingMapping) return;
+  const {files, preset, inputs} = pendingMapping;
+  const mapping = inputs.map(({target, type, select}) => ({target, type, source: select.value}));
+  const errorBox = get("mapping-error");
+  const showError = (message) => {
+    errorBox.textContent = message;
+    errorBox.hidden = false;
+  };
+  if (new Set(mapping.map((item) => item.source)).size !== mapping.length) {
+    showError("Map each saved column to a different incoming header.");
+    return;
+  }
+  errorBox.hidden = true;
+  get("confirm-mapping").disabled = true;
+  try {
+    if (await switchDataset("/api/dataset", {files, table_name: preset.table, mapping},
+      (error) => showError(error.message))) {
+      get("mapping-dialog").close();
+      try {
+        const index = presets.indexOf(preset);
+        storePresets(presets.map((item) => item === preset ? {...item, columns: mapping} : item), String(index));
+      } catch {
+        notify("The CSV loaded, but this browser could not remember the updated mappings.", true);
+      }
+    }
+  } finally {
+    get("confirm-mapping").disabled = false;
+  }
+});
+get("save-baseline").addEventListener("click", () => {
+  if (busy || !canCompare(currentPeriodResult())) return;
+  get("period-name").value = "";
+  get("baseline-note").textContent = openedQuestion.baseline
+    ? "This replaces the previous baseline. The new result values will be stored in this browser."
+    : "Store these result values in this browser to compare them with the next upload.";
+  get("baseline-dialog").showModal();
+});
+get("cancel-baseline").addEventListener("click", () => get("baseline-dialog").close());
+get("baseline-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const label = get("period-name").value.trim();
+  const result = currentPeriodResult();
+  if (!label || !canCompare(result)) return;
+  const baseline = {label, source: dataset.name, result};
+  if (JSON.stringify(baseline).length > 30_000) {
+    get("baseline-note").textContent = "The baseline is too large to save. Use fewer or shorter groups.";
+    return;
+  }
+  const updated = {...openedQuestion, baseline};
+  try {
+    persistQuestions(savedQuestions.map((entry) => entry === openedQuestion ? updated : entry));
+    openedQuestion = updated;
+    renderSavedQuestions();
+    renderPeriodActions();
+    get("baseline-dialog").close();
+    notify(`Saved baseline "${label}".`);
+  } catch {
+    get("baseline-note").textContent = "This browser could not store the baseline.";
+  }
+});
+get("compare-periods").addEventListener("click", () => {
+  const baseline = openedQuestion?.baseline;
+  const result = currentPeriodResult();
+  if (busy || !baseline || !result) return;
+  try {
+    const rows = comparePeriods(baseline.result, result).map(
+      ([label, before, after, delta, percent, state]) =>
+        [label, before ?? "—", after ?? "—", delta ?? "—", percent === null ? "—" : formatter.format(percent) + "%", state]);
+    const wrap = element("div", undefined, "table-wrap");
+    wrap.append(dataTable({
+      columns: [result.columns.length === 1 ? "Metric" : result.columns[0],
+        baseline.label, "Current", "Change", "Change %", "Status"], rows,
+    }));
+    get("comparison-body").replaceChildren(
+      element("p", `Baseline: ${baseline.source} · Current: ${dataset.name}`, "health-summary"),
+      wrap,
+      element("p", "Change % uses the absolute baseline as the denominator. Missing values and zero baselines have no percentage.", "comparison-note"),
+    );
+    get("comparison-dialog").showModal();
+  } catch (error) {
+    notify(error.message, true);
+  }
+});
 get("file-picker").addEventListener("change", (event) => {
   const files = Array.from(event.target.files);
   const tableName = get("csv-table-name").value.trim();
@@ -665,6 +843,15 @@ get("file-picker").addEventListener("change", (event) => {
   if (!files.length) return;
   if (files.length > 8 || files.reduce((total, file) => total + file.size, 0) > 12 * 1024 * 1024) {
     notify("Choose at most eight files with a combined size of 12 MB or less.", true);
+    return;
+  }
+  const selectedPreset = get("csv-preset").value;
+  if (selectedPreset) {
+    if (files.length !== 1 || !/\.csv$/i.test(files[0].name)) {
+      notify("Choose one CSV for this preset, or switch to No preset.", true);
+      return;
+    }
+    mapPreset(files[0], presets[Number(selectedPreset)]);
     return;
   }
   switchDataset("/api/dataset", async () => ({
@@ -731,6 +918,13 @@ async function initialize() {
     notify("Saved questions could not be read from this browser.", true);
   }
   renderSavedQuestions();
+  try {
+    const stored = JSON.parse(localStorage.getItem(presetKey) || "[]");
+    if (Array.isArray(stored)) presets = stored;
+  } catch {
+    notify("CSV presets could not be read from this browser.", true);
+  }
+  renderPresets();
   setBusy(true);
   try {
     setDataset(await json(await fetch("/api/dataset")));

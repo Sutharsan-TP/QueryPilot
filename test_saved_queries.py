@@ -75,3 +75,24 @@ class SavedQueryTests(unittest.TestCase):
         events = list(run(self.original, "Invalid metric", metric=metric))
         self.assertEqual(events[-1]["status"], "unsupported")
         self.assertFalse(any(event["stage"] == "execute" for event in events))
+
+    def test_csv_preset_maps_renamed_columns_and_preserves_types(self):
+        mapping = [
+            {"source": "Sales amount", "target": "revenue", "type": "INTEGER"},
+            {"source": "Territory", "target": "region", "type": "TEXT"},
+        ]
+        dataset = ingest(self.path / "preset.db", [
+            ("this_week.csv", b"Territory,Sales amount\n1,120\n2,\n"),
+        ], table_name="weekly_sales", mapping=mapping)
+        self.assertTrue(dataset.metadata()["single_csv"])
+        final = list(run(dataset, "Total revenue in weekly_sales", saved=self.saved_total()))[-1]
+        self.assertEqual(final["result"]["rows"], [[120]])
+        self.assertEqual({col["name"]: col["type"] for col in dataset.tables[0]["columns"]},
+                         {"revenue": "INTEGER", "region": "TEXT"})
+
+    def test_csv_preset_rejects_missing_columns_and_bad_numeric_values(self):
+        mapping = [{"source": "Sales amount", "target": "revenue", "type": "INTEGER"}]
+        for number, data in enumerate((b"Other column\n1\n", b"Sales amount\ninvalid\n")):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                ingest(self.path / f"invalid{number}.db", [("this_week.csv", data)],
+                       table_name="weekly_sales", mapping=mapping)

@@ -30,10 +30,11 @@ class Dataset:
     tables: list[dict]
     warnings: list[str] = field(default_factory=list)
     sample: bool = False
+    single_csv: bool = False
 
     def metadata(self):
         return {"name": self.name, "tables": self.tables, "warnings": self.warnings,
-                "sample": self.sample, "id": self.path.stem}
+                "sample": self.sample, "single_csv": self.single_csv, "id": self.path.stem}
 
 
 class PolicyError(Exception):
@@ -123,7 +124,36 @@ def number_type(values):
     return "TEXT"
 
 
-def ingest(path, files, table_name=None):
+def open_csv(content):
+    reader = csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""), strict=True)
+    headers = next(reader, [])
+    if (not headers or len(headers) > 100
+            or any(not name.strip() or "\x00" in name or len(name) > 200 for name in headers)):
+        raise ValueError("Every CSV needs 1–100 non-empty headers of at most 200 characters.")
+    if len(set(headers)) != len(headers):
+        raise ValueError("The CSV contains duplicate headers.")
+    return headers, reader
+
+
+def preset_columns(headers, mapping):
+    if not isinstance(mapping, list) or not 1 <= len(mapping) <= 100:
+        raise ValueError("The preset needs between 1 and 100 column mappings.")
+    by_source = {}
+    for item in mapping:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid column mapping.")
+        source, target, datatype = (item.get(key) for key in ("source", "target", "type"))
+        if not isinstance(source, str) or source not in headers:
+            raise ValueError(f"Choose an incoming header for {str(target)[:64]}.")
+        if (source in by_source or not isinstance(target, str)
+                or not re.fullmatch(r"[a-z_][a-z_0-9]{0,63}", target)
+                or datatype not in ("INTEGER", "REAL", "TEXT")):
+            raise ValueError("Each preset column needs a unique source and a valid column name and type.")
+        by_source[source] = (target, datatype)
+    return [by_source.get(header, (normalize(header), None)) for header in headers]
+
+
+def ingest(path, files, table_name=None, mapping=None):
     if not files or len(files) > 8:
         raise ValueError("Choose one SQLite file or up to eight CSV files.")
     if sum(len(content) for _, content in files) > MAX_UPLOAD:
@@ -132,6 +162,8 @@ def ingest(path, files, table_name=None):
         if not name or len(name) > 200 or re.search(r"[/\\:\x00-\x1f]", name):
             raise ValueError("Use a plain filename with a supported extension.")
     extensions = {Path(name).suffix.lower() for name, _ in files}
+    if mapping is not None and (table_name is None or extensions != {".csv"} or len(files) != 1):
+        raise ValueError("A CSV preset requires one CSV and a table name.")
     if table_name is not None and (extensions != {".csv"} or len(files) != 1
                                    or not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]{0,63}", table_name)):
         raise ValueError("A custom table name requires one CSV and up to 64 letters, digits, or underscores.")
@@ -153,13 +185,10 @@ def ingest(path, files, table_name=None):
                 if table in names:
                     raise ValueError("CSV filenames must map to unique table names.")
                 names.add(table)
-                reader = csv.reader(io.StringIO(content.decode("utf-8-sig"), newline=""),
-                                    strict=True)
-                headers = next(reader, [])
-                if (not headers or len(headers) > 100 or
-                        any(not name.strip() or "\x00" in name or len(name) > 200 for name in headers)):
-                    raise ValueError("Every CSV needs 1–100 non-empty headers of at most 200 characters.")
-                columns = [normalize(header) for header in headers]
+                headers, reader = open_csv(content)
+                specifications = (preset_columns(headers, mapping) if mapping is not None
+                                  else [(normalize(header), None) for header in headers])
+                columns = [column for column, _ in specifications]
                 if len(set(columns)) != len(columns):
                     raise ValueError(f"{filename} contains duplicate or conflicting headers.")
                 records = []
@@ -174,7 +203,14 @@ def ingest(path, files, table_name=None):
                 nulls = sum(value == "" for row in records for value in row)
                 if nulls:
                     warnings.append(f"{filename} imported {nulls:,} empty fields as SQL NULL.")
-                types = [number_type([row[index] for row in records]) for index in range(len(columns))]
+                types = []
+                for index, (column, expected) in enumerate(specifications):
+                    values = [row[index] for row in records]
+                    inferred = number_type(values)
+                    if (expected in ("INTEGER", "REAL") and any(values) and inferred != expected
+                            and not (expected == "REAL" and inferred == "INTEGER")):
+                        raise ValueError(f"Column {column} expects {expected}, but the new CSV contains incompatible values.")
+                    types.append(expected or inferred)
                 declaration = ", ".join(f"{quote(column)} {datatype}"
                                         for column, datatype in zip(columns, types))
                 connection.execute(f"CREATE TABLE {quote(table)} ({declaration})")
@@ -186,7 +222,7 @@ def ingest(path, files, table_name=None):
     finally:
         connection.close()
     label = files[0][0] if len(files) == 1 else f"{len(files)} CSV files"
-    return Dataset(label, path, inspect(path, counts, originals), warnings)
+    return Dataset(label, path, inspect(path, counts, originals), warnings, single_csv=len(files) == 1)
 
 
 def authorize(dataset, connection, reads=None):

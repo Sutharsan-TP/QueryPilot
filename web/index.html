@@ -6,7 +6,7 @@
   <meta name="description" content="Ask questions about a SQLite or CSV dataset and inspect the SQL and results.">
   <title>QueryPilot | Query workspace</title>
   <link rel="stylesheet" href="/styles.css">
-  <script src="/ui.js" defer></script>
+  <script src="/ui.js" type="module"></script>
 </head>
 <body>
   <div class="layout">
@@ -24,6 +24,11 @@
           <button class="side-button" id="load-sample" type="button">Use sample</button>
         </div>
         <div class="file-caption">SQLite or CSV · 12 MB total</div>
+        <div class="preset-controls">
+          <label for="csv-preset">CSV import preset</label>
+          <select id="csv-preset"><option value="">No preset</option></select>
+          <button id="save-preset" class="plain-side" type="button" hidden>Save current CSV as preset</button>
+        </div>
         <details class="csv-settings">
           <summary>CSV table name</summary>
           <label class="file-caption" for="csv-table-name">Optional for one CSV. Reuse the old table name to run saved SQL.</label>
@@ -110,6 +115,11 @@
                       <button type="button" id="save-question" class="download-button">Save question</button>
                       <button type="button" id="download-results" class="download-button" disabled>↓ CSV</button>
                     </div>
+                  </div>
+                  <div id="period-actions" class="period-actions" hidden>
+                    <button id="save-baseline" class="download-button" type="button">Save period baseline</button>
+                    <button id="compare-periods" class="download-button" type="button" disabled>Compare periods</button>
+                    <span id="baseline-caption"></span>
                   </div>
                   <form id="filter-form" class="result-filter">
                     <label for="filter-column">Filter returned rows</label>
@@ -199,6 +209,46 @@
       <p class="health-summary" id="dashboard-status" aria-live="polite"></p>
       <div id="dashboard-cards" class="dashboard-cards"></div>
     </div>
+  </dialog>
+  <dialog id="preset-dialog" aria-labelledby="preset-title">
+    <div class="panel-heading"><h2 id="preset-title">Save CSV import preset</h2></div>
+    <form id="preset-form" class="dialog-body save-form">
+      <label for="preset-name">Preset name</label><input id="preset-name" maxlength="80" required>
+      <div class="save-actions">
+        <button id="cancel-preset" class="link-button" type="button">Cancel</button>
+        <button class="primary-button" type="submit">Save preset</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="mapping-dialog" aria-labelledby="mapping-title">
+    <div class="panel-heading"><h2 id="mapping-title">Confirm CSV column mapping</h2></div>
+    <form id="mapping-form" class="dialog-body save-form">
+      <p id="mapping-caption" class="health-summary"></p>
+      <div id="mapping-fields" class="mapping-fields"></div>
+      <p id="mapping-error" role="alert" class="mapping-error" hidden></p>
+      <div class="save-actions">
+        <button id="cancel-mapping" class="link-button" type="button">Cancel</button>
+        <button id="confirm-mapping" class="primary-button" type="submit">Import CSV</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="baseline-dialog" aria-labelledby="baseline-title">
+    <div class="panel-heading"><h2 id="baseline-title">Save period baseline</h2></div>
+    <form id="baseline-form" class="dialog-body save-form">
+      <p id="baseline-note" class="health-summary"></p>
+      <label for="period-name">Period label</label><input id="period-name" maxlength="80" required placeholder="e.g. Last week">
+      <div class="save-actions">
+        <button id="cancel-baseline" class="link-button" type="button">Cancel</button>
+        <button class="primary-button" type="submit">Save baseline</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="comparison-dialog" class="dashboard-dialog" aria-labelledby="comparison-title">
+    <div class="panel-heading">
+      <h2 id="comparison-title">Period comparison</h2>
+      <form method="dialog"><button class="link-button" type="submit">Close</button></form>
+    </div>
+    <div id="comparison-body" class="dialog-body"></div>
   </dialog>
 </body>
 </html>

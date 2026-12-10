@@ -21,7 +21,16 @@ Upload a standalone SQLite database (`.sqlite`, `.sqlite3`, or `.db`) or up to e
 3. Upload a replacement CSV. If its filename changed, expand **CSV table name** before uploading and enter the original table name shown in the schema. This override applies to single CSV uploads.
 4. Click **Run saved query**. QueryPilot validates the exact saved SQL and checks its referenced tables, columns, and declared types against the current dataset. If they differ, rerun the original question as a new query after checking the schema.
 
-The browser stores the name, question, SQL, and schema references. Uploaded files and result rows are excluded from saved questions. Use **Health check** under a table in the sidebar to see its total rows, column types, and missing-value counts and percentages. The check counts SQL NULL and whitespace-only text. Saving, health checks, and replay require no language model or online API.
+The browser stores the name, question, SQL, and schema references. It stores result rows only if you explicitly save a period baseline. Use **Health check** under a table in the sidebar to see its total rows, column types, and missing-value counts and percentages. The check counts SQL NULL and whitespace-only text. Saving, health checks, and replay require no language model or online API.
+
+### Compare recurring CSV uploads
+
+1. Upload last week's CSV. Click **Save current CSV as preset** to remember its table name, columns, and types. Run and save a question, then open it from **Saved questions** and run the saved SQL.
+2. Click **Save period baseline** and label the result (for example, “Last week”). A baseline supports a single numeric result or up to 100 unique groups with one numeric measure.
+3. Select the preset and upload this week's CSV. Review the column mappings, especially any renamed headers. The preset retains expected types and stops the import if a required mapping is missing or an incoming numeric column contains incompatible values. The previous dataset stays active if the import fails.
+4. Click **Run saved query**, then **Compare periods**. The comparison uses complete returned results before any display filters and shows absolute and percentage changes, plus categories that appeared or disappeared. Percentage change is unavailable for a zero or missing baseline.
+
+Presets and snapshots stay in the same browser profile and local app address. A snapshot stores the displayed metric values and group labels, while CSV files remain temporary. These features use no model calls.
 
 ### Reviewed metrics, follow-up filters, and dashboard
 

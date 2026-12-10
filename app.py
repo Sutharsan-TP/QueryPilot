@@ -15,7 +15,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from database import MAX_UPLOAD, QueryError, PolicyError, health, ingest, preview
+from database import MAX_UPLOAD, QueryError, PolicyError, health, ingest, open_csv, preview
 from planner import model_enabled, seed
 from workflow import compile_langgraph, run
 
@@ -46,10 +46,10 @@ class Workspace:
             if self.dataset and not self.dataset.sample and monotonic() - self.last_access >= IDLE_SECONDS:
                 self.replace(None)
 
-    def upload(self, files, table_name=None):
+    def upload(self, files, table_name=None, mapping=None):
         path = self.directory / f"{uuid4().hex}.sqlite"
         try:
-            dataset = ingest(path, files, table_name)
+            dataset = ingest(path, files, table_name, mapping)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -118,7 +118,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         url = urlsplit(self.path)
         assets = {"/": ("index.html", "text/html"), "/styles.css": ("styles.css", "text/css"),
-                  "/ui.js": ("ui.js", "text/javascript")}
+                  "/ui.js": ("ui.js", "text/javascript"), "/period.mjs": ("period.mjs", "text/javascript")}
         if url.path in assets:
             filename, media_type = assets[url.path]
             content = (STATIC / filename).read_bytes()
@@ -149,11 +149,11 @@ class Handler(BaseHTTPRequestHandler):
             self.error(403, "Use the local QueryPilot address.")
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove"}:
+        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers"}:
             self.error(404, "This action is unavailable.")
             return
         try:
-            payload = self.get_payload(ENCODED_UPLOAD if path == "/api/dataset" else 256_000)
+            payload = self.get_payload(ENCODED_UPLOAD if path in {"/api/dataset", "/api/csv-headers"} else 256_000)
         except (ValueError, TimeoutError):
             self.error(400, "Invalid request or upload size. The file limit is 12 MB combined.")
             return
@@ -176,10 +176,18 @@ class Handler(BaseHTTPRequestHandler):
                                 isinstance(item.get(key), str) for key in ("name", "data")):
                             raise ValueError("The upload has an invalid file entry.")
                         entries.append((item["name"], base64.b64decode(item["data"], validate=True)))
+                    if path == "/api/csv-headers":
+                        if len(entries) != 1 or not entries[0][0].lower().endswith(".csv"):
+                            raise ValueError("Choose one CSV to inspect its headers.")
+                        if len(entries[0][1]) > MAX_UPLOAD:
+                            raise ValueError("The CSV must be 12 MB or less.")
+                        headers, _ = open_csv(entries[0][1])
+                        self.send_json({"headers": headers})
+                        return
                     table_name = payload.get("table_name")
                     if table_name is not None and not isinstance(table_name, str):
                         raise ValueError("The CSV table name must be text.")
-                    self.workspace.upload(entries, table_name)
+                    self.workspace.upload(entries, table_name, payload.get("mapping"))
                 self.send_json(self.workspace.data())
         except UnicodeError:
             self.error(400, "Save the upload as UTF-8 CSV and try again.")
