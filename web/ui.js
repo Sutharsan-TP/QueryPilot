@@ -169,6 +169,8 @@ function setDataset(data) {
   get("dataset-name").title = dataset?.name || "";
   get("dataset-kind").textContent = dataset?.sample ? "Synthetic retail dataset" : dataset ? "Uploaded dataset" : "";
   get("table-count").textContent = dataset ? dataset.tables.length + " table" + (dataset.tables.length === 1 ? "" : "s") : "";
+  get("hero-dataset-name").textContent = dataset?.name || "No dataset loaded";
+  get("hero-dataset-detail").textContent = dataset ? get("table-count").textContent + " · Read-only" : "Open Data to upload a file";
   get("remove-dataset").hidden = !dataset;
   get("save-preset").hidden = !dataset?.single_csv;
   get("repair-demo").hidden = !dataset?.sample;
@@ -404,7 +406,11 @@ function renderSavedQuestions() {
     list.append(element("p", "Save a result to run its query again.", "side-empty"));
     return;
   }
-  for (const entry of savedQuestions) {
+  const search = get("search-saved").value.trim().toLowerCase();
+  const matches = savedQuestions.filter((entry) =>
+    [entry.name, entry.question, entry.definition].some((text) => text?.toLowerCase().includes(search)));
+  if (!matches.length) list.append(element("p", "No saved questions match.", "side-empty"));
+  for (const entry of matches) {
     const item = button(entry.name, () => { if (!busy) selectSaved(entry); });
     item.setAttribute("aria-current", String(entry === openedQuestion));
     if (entry.verified) item.append(element("small", "Reviewed SQL"));
@@ -922,14 +928,34 @@ get("show-chart").addEventListener("click", () => {
 });
 get("download-results").addEventListener("click", downloadResults);
 const datasetToggle = get("toggle-dataset");
+const mobileNavigation = matchMedia("(max-width: 610px)");
+function focusSidebar(id) {
+  if (mobileNavigation.matches) datasetToggle.setAttribute("aria-expanded", "true");
+  get(id).focus({preventScroll: true});
+  get(id).scrollIntoView({block: "nearest"});
+}
+
+get("go-explore").addEventListener("click", () => {
+  datasetToggle.setAttribute("aria-expanded", "false");
+  questionInput.focus();
+});
+get("go-library").addEventListener("click", () => focusSidebar("search-saved"));
+get("search-saved").addEventListener("input", renderSavedQuestions);
 datasetToggle.addEventListener("click", () => {
-  const opening = datasetToggle.getAttribute("aria-expanded") === "false";
-  datasetToggle.setAttribute("aria-expanded", String(opening));
-  if (opening) get("file-picker").focus({preventScroll: true});
+  if (mobileNavigation.matches && datasetToggle.getAttribute("aria-expanded") === "true") {
+    datasetToggle.setAttribute("aria-expanded", "false");
+  } else {
+    focusSidebar("dataset-tools");
+  }
 });
 document.addEventListener("keydown", (event) => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k"
+      && !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    focusSidebar("search-saved");
+  }
   if (event.key === "Escape" && datasetToggle.getAttribute("aria-expanded") === "true"
-      && datasetToggle.getClientRects().length && !get("preview-dialog").open && !event.defaultPrevented) {
+      && mobileNavigation.matches && !document.querySelector("dialog[open]") && !event.defaultPrevented) {
     datasetToggle.setAttribute("aria-expanded", "false");
     datasetToggle.focus();
   }
