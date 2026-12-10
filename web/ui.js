@@ -355,6 +355,8 @@ function renderHistory() {
     const item = button(entry.question, () => {
       if (busy) return;
       selectSaved(null);
+      location.hash = "querypilot";
+      showService();
       selectedHistory = entry;
       activeEvents = entry.events;
       questionInput.value = entry.question;
@@ -394,7 +396,7 @@ function selectSaved(entry) {
     renderHistory();
     render([]);
     showSavedSql();
-    get("toggle-dataset").setAttribute("aria-expanded", "false");
+
     (dataset ? get("run-query") : get("toggle-dataset")).focus();
   } else if (wasOpen && !activeEvents.length) {
     render([]);
@@ -415,7 +417,7 @@ function renderSavedQuestions() {
     [entry.name, entry.question, entry.definition].some((text) => text?.toLowerCase().includes(search)));
   if (!matches.length) list.append(element("p", "No saved questions match.", "side-empty"));
   for (const entry of matches) {
-    const item = button(entry.name, () => { if (!busy) selectSaved(entry); });
+    const item = button(entry.name, () => { if (!busy) { location.hash = "querypilot"; showService(); selectSaved(entry); } });
     item.setAttribute("aria-current", String(entry === openedQuestion));
     if (entry.verified) item.append(element("small", "Reviewed SQL"));
     list.append(item);
@@ -1025,37 +1027,13 @@ get("show-chart").addEventListener("click", () => {
   setView(true);
 });
 get("download-results").addEventListener("click", downloadResults);
-const datasetToggle = get("toggle-dataset");
-const mobileNavigation = matchMedia("(max-width: 610px)");
-function focusSidebar(id) {
-  if (mobileNavigation.matches) datasetToggle.setAttribute("aria-expanded", "true");
-  get(id).focus({preventScroll: true});
-  get(id).scrollIntoView({block: "nearest"});
-}
-
-get("go-explore").addEventListener("click", () => {
-  datasetToggle.setAttribute("aria-expanded", "false");
-  questionInput.focus();
-});
-get("go-library").addEventListener("click", () => focusSidebar("search-saved"));
 get("search-saved").addEventListener("input", renderSavedQuestions);
-datasetToggle.addEventListener("click", () => {
-  if (mobileNavigation.matches && datasetToggle.getAttribute("aria-expanded") === "true") {
-    datasetToggle.setAttribute("aria-expanded", "false");
-  } else {
-    focusSidebar("dataset-tools");
-  }
-});
-document.addEventListener("keydown", (event) => {
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k"
-      && !document.querySelector("dialog[open]")) {
+document.addEventListener("keydown", event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
     event.preventDefault();
-    focusSidebar("search-saved");
-  }
-  if (event.key === "Escape" && datasetToggle.getAttribute("aria-expanded") === "true"
-      && mobileNavigation.matches && !document.querySelector("dialog[open]") && !event.defaultPrevented) {
-    datasetToggle.setAttribute("aria-expanded", "false");
-    datasetToggle.focus();
+    location.hash = "querypilot";
+    showService();
+    questionInput.focus();
   }
 });
 get("copy-sql").addEventListener("click", async () => {
@@ -1100,7 +1078,7 @@ async function initialize() {
   } finally {
     setBusy(false);
   }
-  if (dataset?.sample) await ask(sampleQuestion);
+  if (dataset?.sample && location.hash === "#querypilot") await ask(sampleQuestion);
 }
 
 initialize();
@@ -1190,10 +1168,59 @@ get("inv-form").addEventListener("submit", async event => {
   get("inv-result").textContent = "Comparing matching rows…";
   try {
     const report = await json(await post("/api/investigate", {...options, dataset:dataset.id}));
-    if (version === investigationVersion) showInvestigation(report, options);
+    if (investigation.open && version === investigationVersion) showInvestigation(report, options);
   } catch (error) {
     if (version === investigationVersion) get("inv-result").textContent = error.message;
   } finally {
     if (version === investigationVersion) get("inv-run").disabled = false;
   }
 });
+
+const services = {
+  home: ["Workplace home", "Choose where to start."],
+  data: ["Data center", "Upload files, inspect tables, and check data quality."],
+  querypilot: ["QueryPilot", "Ask questions and investigate changes in your data."],
+  library: ["Question library", "Reopen saved questions and revisit recent runs."],
+  reports: ["Reports", "Open your pinned metrics, refresh their values, or print a dashboard."]
+};
+const dataTools = [get("dataset-tools"), document.querySelector(".schema-section")];
+const libraryTools = [get("question-library"), document.querySelector(".history-section")];
+function showService() {
+  const key = Object.hasOwn(services, location.hash.slice(1)) ? location.hash.slice(1) : "home";
+  if (document.body.dataset.service === key) return;
+  document.body.dataset.service = key;
+  get("analysis-page").hidden = key !== "querypilot";
+  get("service-page").hidden = key === "querypilot";
+  get("open-dashboard").hidden = key !== "reports";
+  document.querySelector(".mode-switch").hidden = key !== "querypilot";
+  document.querySelectorAll(".workspace-nav a").forEach(link => {
+    if (link.hash === "#" + key) link.setAttribute("aria-current","page");
+    else link.removeAttribute("aria-current");
+  });
+  const content = get("service-content");
+  get("dataset-panel").append(...dataTools, ...libraryTools);
+  content.replaceChildren();
+  get("service-title").textContent = services[key][0];
+  get("service-help").textContent = services[key][1];
+  if (key === "home") {
+    const grid = element("div", undefined, "service-grid");
+    for (const [id, [title, description]] of Object.entries(services).slice(1)) {
+      const link = element("a");
+      link.href = "#" + id;
+      link.append(element("strong",title), element("span",description));
+      grid.append(link);
+    }
+    content.append(grid);
+  }
+  if (key === "data") content.append(...dataTools);
+  if (key === "library") content.append(...libraryTools);
+  document.title = services[key][0] + " | QueryPilot Workplace";
+}
+window.addEventListener("hashchange", () => {
+  showService();
+  if (document.activeElement === document.body) {
+    if (document.body.dataset.service === "querypilot") questionInput.focus();
+    else get("service-title").focus();
+  }
+});
+showService();

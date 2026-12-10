@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Ask questions about a SQLite or CSV dataset and inspect the SQL and results.">
-  <title>QueryPilot | Query workspace</title>
+  <title>QueryPilot Workplace</title>
   <link rel="stylesheet" href="/styles.css">
   <script src="/ui.js" type="module"></script>
 </head>
@@ -53,11 +53,12 @@
     </aside>
     <div class="app">
       <header class="topbar">
-        <nav class="workspace-nav" aria-label="Workspace navigation">
-          <button id="go-explore" type="button">Explore</button>
-          <button id="toggle-dataset" type="button" aria-controls="dataset-panel" aria-expanded="false">Data</button>
-          <button id="go-library" type="button" aria-controls="question-library">Library</button>
-          <button id="open-dashboard" type="button">Dashboard</button>
+        <nav class="workspace-nav" aria-label="Workplace services">
+          <a href="#home">Home</a>
+          <a id="toggle-dataset" href="#data">Data</a>
+          <a href="#querypilot">QueryPilot</a>
+          <a href="#library">Library</a>
+          <a href="#reports">Reports</a>
         </nav>
         <div class="topbar-actions">
         <label class="mode-switch"><span>Planner</span>
@@ -69,7 +70,12 @@
         </label>
         </div>
       </header>
-      <main class="workspace">
+      <div id="notification" class="notification" role="status" hidden></div>
+      <main id="service-page" class="workspace service-page">
+        <header><small>QueryPilot Workplace</small><h1 id="service-title" tabindex="-1">Workplace home</h1><p id="service-help"></p></header>
+        <div id="service-content"></div><button id="open-dashboard" class="primary-button" hidden>Open pinned dashboard</button>
+      </main>
+      <main id="analysis-page" class="workspace" hidden>
         <div class="main-heading">
           <div>
             <h1>What changed?</h1>
@@ -81,7 +87,7 @@
             <small id="hero-dataset-detail"></small>
           </div>
         </div>
-        <div id="notification" class="notification" role="status" hidden></div>
+
         <div class="columns">
           <div class="primary">
             <section class="card question-card" aria-labelledby="ask-label">
