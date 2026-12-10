@@ -10,7 +10,7 @@
 </head>
 <body>
   <div class="layout">
-    <aside class="sidebar" aria-label="Dataset and history">
+    <aside class="sidebar" id="dataset-panel" aria-label="Dataset and history">
       <div class="brand"><span class="brand-mark" aria-hidden="true">Q</span><span>QueryPilot<span class="brand-sub">Agentic AI lab</span></span></div>
       <section class="side-section">
         <div class="side-title">Active dataset</div>
@@ -38,6 +38,7 @@
     </aside>
     <div class="app">
       <header class="topbar">
+        <button class="topbar-datasets" id="toggle-dataset" type="button" aria-controls="dataset-panel" aria-expanded="false">▤ Datasets</button>
         <div class="breadcrumb">Workspace <span aria-hidden="true">/</span> <strong>Query explorer</strong></div>
         <label class="mode-switch"><span>Planner</span>
           <select id="mode" aria-label="Planner mode">
@@ -73,7 +74,9 @@
                 <span id="result-status" class="status-pill">Ready</span>
               </div>
               <div class="result-body">
-                <p id="answer" aria-live="polite">Run a question to see the answer and its supporting rows.</p>
+                <div class="answer-panel">
+                  <p id="answer" aria-live="polite">Run a question to see the answer and its supporting rows.</p>
+                </div>
                 <div id="clarification" class="examples" hidden></div>
                 <div id="evidence" hidden>
                   <div class="result-tools">
@@ -81,7 +84,10 @@
                       <button type="button" id="show-table" aria-pressed="true">Table</button>
                       <button type="button" id="show-chart" aria-pressed="false">Chart</button>
                     </div>
-                    <span class="row-meta" id="row-meta"></span>
+                    <div class="result-actions">
+                      <span class="row-meta" id="row-meta"></span>
+                      <button type="button" id="download-results" class="download-button" disabled>↓ CSV</button>
+                    </div>
                   </div>
                   <div id="result-table" class="table-wrap"></div>
                   <div id="chart" class="chart" hidden></div>

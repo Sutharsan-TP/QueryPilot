@@ -28,6 +28,7 @@ let history = [];
 let selectedHistory = null;
 let activeEvents = [];
 let busy = false;
+let preferredView = "table";
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -177,6 +178,27 @@ function setView(chart) {
   get("chart").hidden = !chart;
 }
 
+function downloadResults() {
+  const result = activeEvents.at(-1)?.result;
+  if (!result?.rows.length) return;
+  const field = (value) => {
+    if (value === null) return "";
+    if (typeof value === "number") return String(value);
+    // Keep text cells inert when a spreadsheet opens the exported CSV.
+    const safe = /^[\s\uFEFF]*[=+@-]|^[\t\r\n]/.test(value) ? "'" + value : value;
+    return '"' + safe.replaceAll('"', '""') + '"';
+  };
+  const csv = [result.columns, ...result.rows].map((row) => row.map(field).join(",")).join("\r\n");
+  const url = URL.createObjectURL(new Blob(["\uFEFF", csv, "\r\n"], {type: "text/csv;charset=utf-8"}));
+  const link = element("a");
+  link.href = url;
+  link.download = "querypilot-results.csv";
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 function renderChart(result) {
   const chart = get("chart");
   chart.replaceChildren();
@@ -236,12 +258,13 @@ function render(events, waiting = false) {
   get("clarification").replaceChildren(...(status === "clarification" ? final.options || [] : [])
     .map((option) => button(option, () => ask(option))));
   get("evidence").hidden = !result;
+  get("download-results").disabled = !result?.rows.length;
   if (result) {
     const count = result.rows.length;
     get("row-meta").textContent = `${formatter.format(count)} ${count === 1 ? "row" : "rows"}${result.truncated ? " · preview limit" : ""}`;
     get("result-table").replaceChildren(dataTable(result));
     renderChart(result);
-    setView(false);
+    setView(preferredView === "chart" && !get("show-chart").disabled);
   } else {
     get("result-table").replaceChildren();
     get("chart").replaceChildren();
@@ -373,8 +396,28 @@ get("repair-demo").addEventListener("click", () => {
   notify("The seeded demo introduces a column typo so you can inspect the repair and revalidation.");
   ask(sampleQuestion, true);
 });
-get("show-table").addEventListener("click", () => setView(false));
-get("show-chart").addEventListener("click", () => setView(true));
+get("show-table").addEventListener("click", () => {
+  preferredView = "table";
+  setView(false);
+});
+get("show-chart").addEventListener("click", () => {
+  preferredView = "chart";
+  setView(true);
+});
+get("download-results").addEventListener("click", downloadResults);
+const datasetToggle = get("toggle-dataset");
+datasetToggle.addEventListener("click", () => {
+  const opening = datasetToggle.getAttribute("aria-expanded") === "false";
+  datasetToggle.setAttribute("aria-expanded", String(opening));
+  if (opening) get("file-picker").focus({preventScroll: true});
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && datasetToggle.getAttribute("aria-expanded") === "true"
+      && datasetToggle.getClientRects().length && !get("preview-dialog").open && !event.defaultPrevented) {
+    datasetToggle.setAttribute("aria-expanded", "false");
+    datasetToggle.focus();
+  }
+});
 get("copy-sql").addEventListener("click", async () => {
   try {
     await navigator.clipboard.writeText(activeEvents.at(-1).sql);
