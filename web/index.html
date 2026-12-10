@@ -57,6 +57,7 @@
           <a href="#home">Home</a>
           <a id="toggle-dataset" href="#data">Data</a>
           <a href="#querypilot">QueryPilot</a>
+          <a href="#analytics">Analytics</a>
           <a href="#library">Library</a>
           <a href="#reports">Reports</a>
         </nav>
@@ -189,6 +190,18 @@
       </main>
     </div>
   </div>
+  <template id="analytics-template">
+    <section class="analytics-panel" aria-label="Build a chart">
+      <form id="analytics-form">
+        <label>Table<select id="analytics-table" required></select></label>
+        <label>Measure<select id="analytics-measure"></select></label>
+        <label>Break down by<select id="analytics-group" required></select></label>
+        <button class="primary-button">Build chart</button>
+      </form>
+      <p class="analytics-status" id="analytics-status" role="status"></p>
+      <div id="analytics-result"></div>
+    </section>
+  </template>
   <dialog id="investigation" aria-labelledby="inv-title">
     <header class="panel-heading"><h2 id="inv-title">Investigate a change</h2><form method="dialog"><button class="link-button">Close</button></form></header>
     <div class="dialog-body">

@@ -87,6 +87,8 @@ function setBusy(value) {
   get("open-join").disabled = busy || (dataset?.tables.length || 0) < 2;
   get("open-join").title = (dataset?.tables.length || 0) < 2 ? "Upload at least two tables to build a join." : "";
   get("open-dashboard").disabled = busy;
+  const analyticsForm = get("analytics-form");
+  if (analyticsForm) analyticsForm.querySelector("button").disabled = busy || !dataset;
   get("pin-saved").disabled = busy;
   get("run-query").textContent = busy ? "Working…" : openedQuestion ? "Run saved query →" : "Ask QueryPilot →";
 }
@@ -206,6 +208,7 @@ function setDataset(data) {
   renderHistory();
   render([]);
   if (openedQuestion) showSavedSql();
+  if (get("analytics-form")) mountAnalytics();
 }
 
 function setView(chart) {
@@ -1180,14 +1183,46 @@ const services = {
   home: ["Workplace home", "Choose where to start."],
   data: ["Data center", "Upload files, inspect tables, and check data quality."],
   querypilot: ["QueryPilot", "Ask questions and investigate changes in your data."],
+  analytics: ["Analytics", "Build a chart from your active dataset and explore the values behind it."],
   library: ["Question library", "Reopen saved questions and revisit recent runs."],
   reports: ["Reports", "Open your pinned metrics, refresh their values, or print a dashboard."]
 };
 const dataTools = [get("dataset-tools"), document.querySelector(".schema-section")];
 const libraryTools = [get("question-library"), document.querySelector(".history-section")];
+const motionPreference = matchMedia("(prefers-reduced-motion: no-preference)");
+const navMarker = element("span", undefined, "nav-marker");
+navMarker.setAttribute("aria-hidden", "true");
+let routeMotion = [];
+
+function stopRouteMotion() {
+  for (const animation of routeMotion) animation.cancel();
+  routeMotion = [];
+}
+motionPreference.addEventListener("change", stopRouteMotion);
+
+function revealService(page, activeLink, previousBounds) {
+  stopRouteMotion();
+  activeLink.append(navMarker);
+  if (!motionPreference.matches || !page.animate) return;
+  const timing = {duration: 290, easing: "cubic-bezier(.2,.75,.2,1)"};
+  const next = navMarker.getBoundingClientRect();
+  const dx = previousBounds ? previousBounds.left - next.left : 0;
+  const dy = previousBounds ? previousBounds.top - next.top : 0;
+  if (previousBounds && next.width) {
+    routeMotion.push(navMarker.animate([
+      {transform: `translate(${dx}px,${dy}px) scaleX(${previousBounds.width / next.width})`},
+      {transform: "none"}
+    ], timing));
+  }
+  routeMotion.push(page.animate([
+    {opacity: 0.55, transform: `translate(${-Math.sign(dx) * 8}px,6px)`},
+    {opacity: 1, transform: "none"}
+  ], timing));
+}
 function showService() {
   const key = Object.hasOwn(services, location.hash.slice(1)) ? location.hash.slice(1) : "home";
   if (document.body.dataset.service === key) return;
+  const previousBounds = navMarker.isConnected ? navMarker.getBoundingClientRect() : null;
   document.body.dataset.service = key;
   get("analysis-page").hidden = key !== "querypilot";
   get("service-page").hidden = key === "querypilot";
@@ -1212,8 +1247,11 @@ function showService() {
     }
     content.append(grid);
   }
+  if (key === "analytics") mountAnalytics();
   if (key === "data") content.append(...dataTools);
   if (key === "library") content.append(...libraryTools);
+  revealService(get(key === "querypilot" ? "analysis-page" : "service-page"),
+    document.querySelector(".workspace-nav [aria-current]"), previousBounds);
   document.title = services[key][0] + " | QueryPilot Workplace";
 }
 window.addEventListener("hashchange", () => {
@@ -1224,3 +1262,101 @@ window.addEventListener("hashchange", () => {
   }
 });
 showService();
+
+function mountAnalytics() {
+  const content = get("service-content");
+  content.replaceChildren(get("analytics-template").content.cloneNode(true));
+  const form = get("analytics-form");
+  const status = get("analytics-status");
+  const output = get("analytics-result");
+  const table = get("analytics-table");
+  const group = get("analytics-group");
+  const measure = get("analytics-measure");
+  form.hidden = !dataset;
+  if (!dataset) {
+    const link = element("a", "Open Data");
+    link.href = "#data";
+    status.append("Load a dataset to build a chart. ", link);
+    return;
+  }
+
+  table.replaceChildren(...dataset.tables.map(item => new Option(item.name)));
+  function populateColumns() {
+    const fields = dataset.tables.find(item => item.name === table.value).columns;
+    const preferred = fields.find(field => /TEXT|CHAR|CLOB/i.test(field.type));
+    group.replaceChildren(...fields.map(field => new Option(field.name)));
+    if (preferred) group.value = preferred.name;
+    measure.replaceChildren(new Option("Count rows", ""),
+      ...fields.filter(field => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(field.type))
+        .map(field => new Option("Sum " + field.name, field.name)));
+    if (dataset.sample) measure.value = "revenue";
+  }
+  populateColumns();
+  form.querySelector("button").disabled = busy;
+  table.addEventListener("change", populateColumns);
+  form.addEventListener("change", () => {
+    output.replaceChildren();
+    status.textContent = "Build the chart to apply your selections.";
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (busy) return;
+    const metric = {table: table.value, group: group.value, measure: measure.value,
+      operation: measure.value ? "sum" : "count"};
+    const title = measure.selectedOptions[0].text + " by " + metric.group;
+    const controls = [...form.querySelectorAll("select")];
+    controls.forEach(control => { control.disabled = true; });
+    setBusy(true);
+    status.textContent = "Calculating…";
+    output.replaceChildren();
+    try {
+      const final = (await fetchRun({question: "Build analytics chart", mode: "offline", metric})).at(-1);
+      if (final.status !== "completed") throw new Error(final.detail || "Could not calculate this metric.");
+      renderAnalytics(final.result, title, output, status);
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      controls.forEach(control => { control.disabled = false; });
+      setBusy(false);
+    }
+  });
+}
+
+function renderAnalytics(result, title, output, status) {
+  const pairs = result.rows.filter(([, value]) => typeof value === "number" && Number.isFinite(value));
+  const visible = [...pairs].sort((a, b) => Math.abs(b[1]) - Math.abs(a[1])).slice(0, 12);
+  status.textContent = visible.length
+    ? (result.truncated ? "Partial query results. " : "")
+      + `Showing ${visible.length} of ${pairs.length} numeric groups returned, ranked by absolute value.`
+    : "This query returned no numeric groups to chart.";
+  if (!visible.length) return;
+
+  const range = Math.max(1, ...visible.map(([, value]) => Math.abs(value)));
+  const card = element("section", undefined, "analytics-card");
+  const selection = element("output", "Select a bar to inspect its value.", "analytics-selection");
+  const bars = element("div", undefined, "analytics-bars");
+  const groupName = value => value === null ? "(missing group)" : String(value);
+  for (const [label, value] of visible) {
+    const name = groupName(label);
+    const formatted = formatter.format(value);
+    const row = button("", () => {
+      for (const peer of bars.children) peer.setAttribute("aria-pressed", String(peer === row));
+      selection.textContent = name + " · " + formatted;
+    }, "analytics-bar");
+    row.setAttribute("aria-pressed", "false");
+    row.setAttribute("aria-label", name + ": " + formatted);
+    const meter = element("meter");
+    meter.max = range;
+    meter.value = Math.abs(value);
+    meter.setAttribute("aria-hidden", "true");
+    meter.className = value < 0 ? "negative" : "";
+    row.append(element("span", name), meter, element("strong", formatted));
+    bars.append(row);
+  }
+  const details = element("details");
+  const table = element("div", undefined, "table-wrap");
+  table.append(dataTable({...result, columns: [result.columns[0], "Value"]}));
+  details.append(element("summary", "View chart data"), table);
+  card.append(element("h2", title), bars, selection, details);
+  output.append(card);
+}
