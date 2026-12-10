@@ -11,7 +11,7 @@
 <body>
   <div class="layout">
     <aside class="sidebar" id="dataset-panel" aria-label="Dataset and history">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">Q</span><span>QueryPilot<span class="brand-sub">Agentic AI lab</span></span></div>
+      <div class="brand"><span class="brand-mark" aria-hidden="true">Q</span><span>QueryPilot<span class="brand-sub">Analysis workspace</span></span></div>
       <section class="side-section" id="dataset-tools" tabindex="-1" aria-labelledby="dataset-heading">
         <h2 class="side-title" id="dataset-heading">Active dataset</h2>
         <div class="dataset-card">
@@ -72,8 +72,8 @@
       <main class="workspace">
         <div class="main-heading">
           <div>
-            <h1>Explore your data</h1>
-            <p>Ask a question, inspect the SQL, and save answers you want to run again.</p>
+            <h1>What changed?</h1>
+            <p>Compare two months, find which groups moved the total, and test what happens when you leave one out.</p><button id="launch-investigation" class="hero-action" type="button" disabled>Investigate a change <span aria-hidden="true">↗</span></button>
           </div>
           <div class="hero-dataset">
             <span>Active dataset</span>
@@ -102,7 +102,7 @@
                   <textarea id="question" maxlength="600" rows="2" required placeholder="What is total revenue by region?"></textarea>
                   <div class="composer-actions">
                     <span id="query-hint">Ctrl + Enter to run</span>
-                    <button id="run-query" class="primary-button" type="submit">Run query <span aria-hidden="true">→</span></button>
+                    <button id="run-query" class="primary-button" type="submit">Ask QueryPilot <span aria-hidden="true">→</span></button>
                   </div>
                 </div>
               </form>
@@ -110,7 +110,7 @@
             </section>
             <section class="card result-card" id="results" aria-labelledby="result-title" aria-busy="false">
               <div class="panel-heading">
-                <div class="panel-label"><span class="panel-icon" aria-hidden="true">◈</span><h2 id="result-title">Query result</h2></div>
+                <div class="panel-label"><span class="panel-icon" aria-hidden="true">◈</span><h2 id="result-title">Your answer</h2></div>
                 <span id="result-status" class="status-pill">Ready</span>
               </div>
               <div class="result-body">
@@ -157,7 +157,7 @@
               </div>
             </section>
           </div>
-          <aside class="inspector" aria-label="Query inspection">
+          <details class="workings"><summary>Behind the answer <small>Workflow and SQL</small></summary><div class="inspector">
             <section class="card trace-card" aria-labelledby="trace-title">
               <div class="panel-heading">
                 <div class="panel-label"><span class="panel-icon" aria-hidden="true">⌁</span><h2 id="trace-title">Workflow trace</h2></div>
@@ -177,12 +177,30 @@
               <pre tabindex="0"><code id="sql">-- SQL will appear here</code></pre>
               <div class="sql-footer"><span id="validation">Validation pending</span><span id="execution">Execution pending</span></div>
             </section>
-          </aside>
+          </div></details>
         </div>
         <footer class="footer"><span id="request-id"></span><span>Use public or synthetic data for the PBL demo.</span></footer>
       </main>
     </div>
   </div>
+  <dialog id="investigation" aria-labelledby="inv-title">
+    <header class="panel-heading"><h2 id="inv-title">Investigate a change</h2><form method="dialog"><button class="link-button">Close</button></form></header>
+    <div class="dialog-body">
+      <form id="inv-form">
+        <div class="inv-fields">
+          <label>Table<select id="inv-table"></select></label>
+          <label>Measure<select id="inv-measure"></select></label>
+          <label>Date column<select id="inv-date"></select></label>
+          <label>Break down by<select id="inv-group"></select></label>
+          <label>Earlier month<input required id="inv-before" type="month"></label>
+          <label>Later month<input required id="inv-after" type="month"></label>
+        </div>
+        <p class="comparison-note">Uses rows with readable ISO dates in the selected months.</p>
+        <button class="primary-button" id="inv-run">Compare months →</button>
+      </form>
+      <div id="inv-result" aria-live="polite"></div>
+    </div>
+  </dialog>
   <dialog id="preview-dialog" aria-labelledby="preview-title">
     <div class="panel-heading"><h2 id="preview-title">Table preview</h2><form method="dialog"><button class="link-button" type="submit">Close</button></form></div>
     <div id="preview-body" class="dialog-body"></div>

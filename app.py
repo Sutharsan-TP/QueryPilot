@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from database import MAX_UPLOAD, QueryError, PolicyError, health, ingest, open_csv, preview
+from investigations import investigate
 from joins import check_join
 from planner import model_enabled, seed
 from workflow import compile_langgraph, run
@@ -150,7 +151,7 @@ class Handler(BaseHTTPRequestHandler):
             self.error(403, "Use the local QueryPilot address.")
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers", "/api/join-check"}:
+        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers", "/api/join-check", "/api/investigate"}:
             self.error(404, "This action is unavailable.")
             return
         try:
@@ -162,6 +163,14 @@ class Handler(BaseHTTPRequestHandler):
             with self.workspace.lock:
                 if path == "/api/query":
                     self.ask(payload)
+                    return
+                if path == "/api/investigate":
+                    dataset = self.workspace.dataset
+                    if not dataset or payload.get("dataset") != dataset.path.stem:
+                        self.error(409, "The active dataset changed. Reopen the investigation.")
+                        return
+                    self.send_json(investigate(dataset, payload))
+                    self.workspace.last_access = monotonic()
                     return
                 if path == "/api/join-check":
                     dataset = self.workspace.dataset

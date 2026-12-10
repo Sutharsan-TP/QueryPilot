@@ -81,13 +81,14 @@ function setBusy(value) {
   for (const id of ["load-sample", "file-picker", "remove-dataset", "mode", "repair-demo", "csv-preset", "save-preset"]) {
     get(id).disabled = busy;
   }
+  get("launch-investigation").disabled = busy || !dataset;
   get("run-query").disabled = busy || !dataset;
   get("define-metric").disabled = busy || !dataset;
   get("open-join").disabled = busy || (dataset?.tables.length || 0) < 2;
   get("open-join").title = (dataset?.tables.length || 0) < 2 ? "Upload at least two tables to build a join." : "";
   get("open-dashboard").disabled = busy;
   get("pin-saved").disabled = busy;
-  get("run-query").textContent = busy ? "Working…" : openedQuestion ? "Run saved query →" : "Run query →";
+  get("run-query").textContent = busy ? "Working…" : openedQuestion ? "Run saved query →" : "Ask QueryPilot →";
 }
 
 function dataTable(result) {
@@ -1103,3 +1104,96 @@ async function initialize() {
 }
 
 initialize();
+
+const investigation = get("investigation");
+let investigationVersion = 0;
+
+function clearInvestigation() {
+  investigationVersion++;
+  get("inv-result").replaceChildren();
+  get("inv-run").disabled = false;
+}
+
+function investigationColumns() {
+  const table = dataset.tables.find(t => t.name === get("inv-table").value);
+  for (const field of ["date", "group"]) {
+    get("inv-" + field).replaceChildren(...table.columns.map(c => new Option(c.name)));
+  }
+  const date = table.columns.find(c => /date|time/i.test(c.name));
+  if (date) get("inv-date").value = date.name;
+  const group = table.columns.find(c => c !== date && /TEXT|CHAR|CLOB/i.test(c.type));
+  if (group) get("inv-group").value = group.name;
+  get("inv-measure").replaceChildren(new Option("Count rows", ""),
+    ...table.columns.filter(c => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(c.type)).map(c => new Option("Total " + c.name, c.name)));
+  if (dataset.sample) get("inv-measure").value = "revenue";
+}
+
+function showInvestigation(report, options) {
+  const number = value => formatter.format(value);
+  const signed = value => (value > 0 ? "+" : "") + number(value);
+  const result = get("inv-result");
+  const heading = element("h3", options.measure ? "Change in total " + options.measure : "Change in row count");
+  const cards = element("div", undefined, "inv-totals");
+  for (const [label, value] of [[options.before, number(report.totals[0])], [options.after, number(report.totals[1])], ["Net change", signed(report.change)]]) {
+    const card = element("div");
+    card.append(element("small", label), element("strong", value));
+    cards.append(card);
+  }
+  const groupName = g => g.label === null ? "(missing group)" : String(g.label);
+  const top = report.groups[0];
+  const caption = element("p", top.delta === 0 ? "Every group had the same total in both months." :
+    groupName(top) + " had the largest absolute change (" + signed(top.delta) + ").");
+  const scenario = element("section", undefined, "scenario");
+  const picker = element("select");
+  const label = element("label", "What if you left out one group?");
+  label.htmlFor = picker.id = "inv-exclude";
+  picker.replaceChildren(...report.groups.map((g, i) => new Option(groupName(g), String(i))));
+  const impact = element("p");
+  function updateScenario() {
+    const item = report.groups[Number(picker.value)];
+    impact.textContent = "Without this group in either month, the change would be " + signed(item.remaining) + ".";
+  }
+  picker.addEventListener("change", updateScenario);
+  updateScenario();
+  scenario.append(label, picker, impact);
+  const wrap = element("div", undefined, "table-wrap");
+  wrap.append(dataTable({columns:[options.group, options.before, options.after, "Contribution"],
+    rows:report.groups.map(g => [groupName(g), g.before, g.after, g.delta])}));
+  const evidence = element("details", undefined, "inv-proof");
+  evidence.append(element("summary", "Inspect calculation and SQL"), element("p",
+    report.counts.join(" → ") + " matching rows. Each contribution is later minus earlier. Groups absent in one month contribute zero for that month. This measures arithmetic influence only."),
+    element("pre", report.sql + "\nParameters: " + report.months.join(", ")));
+  result.replaceChildren(heading, cards, caption, scenario, wrap, evidence);
+  heading.tabIndex = -1;
+  heading.focus();
+}
+
+get("launch-investigation").addEventListener("click", () => {
+  clearInvestigation();
+  get("inv-form").reset();
+  get("inv-table").replaceChildren(...dataset.tables.map(t => new Option(t.name)));
+  investigationColumns();
+  if (dataset.sample) {
+    get("inv-before").value = "2026-07";
+    get("inv-after").value = "2026-08";
+  }
+  investigation.showModal();
+});
+get("inv-table").addEventListener("change", investigationColumns);
+get("inv-form").addEventListener("input", clearInvestigation);
+investigation.addEventListener("close", clearInvestigation);
+get("inv-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const version = ++investigationVersion;
+  const options = Object.fromEntries(["table","measure","date","group","before","after"].map(key => [key, get("inv-" + key).value]));
+  get("inv-run").disabled = true;
+  get("inv-result").textContent = "Comparing matching rows…";
+  try {
+    const report = await json(await post("/api/investigate", {...options, dataset:dataset.id}));
+    if (version === investigationVersion) showInvestigation(report, options);
+  } catch (error) {
+    if (version === investigationVersion) get("inv-result").textContent = error.message;
+  } finally {
+    if (version === investigationVersion) get("inv-run").disabled = false;
+  }
+});
