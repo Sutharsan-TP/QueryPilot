@@ -6,6 +6,7 @@ from typing import TypedDict
 from uuid import uuid4
 
 from database import Dataset, PolicyError, QueryError, execute, validate
+from followup import filtered_sql
 from metrics import metric_plan
 from planner import OLLAMA_MODEL, ProviderError, hosted, local_model, offline
 
@@ -35,6 +36,7 @@ class State(TypedDict, total=False):
     result: dict
     saved: dict | None
     metric: dict | None
+    followup: dict | None
     references: list
 
 
@@ -47,6 +49,17 @@ def resolve(state):
 def plan(state):
     question = state["question"]
     if state.get("saved"):
+        if state.get("followup") is not None:
+            saved = state["saved"]
+            try:
+                if validate(state["dataset"], saved["sql"]) != saved["references"]:
+                    raise ValueError("The source query no longer matches the active dataset.")
+                followup = state["followup"]
+                sql = filtered_sql(state["dataset"], saved["sql"], followup.get("column"), followup.get("value"))
+            except (ValueError, PolicyError, QueryError) as error:
+                return {"stage": "plan", "status": "rejected", "detail": str(error)}
+            return {"stage": "plan", "status": "running", "sql": sql,
+                    "detail": "Apply the source filter before grouping, sorting, and limiting results."}
         return {"stage": "plan", "status": "running", "sql": state["saved"]["sql"],
                 "detail": "Reusing saved SQL. The current dataset must pass validation."}
     source = "Offline rules"
@@ -97,7 +110,7 @@ def check_sql(state):
             return {"stage": "validate", "status": "rejected", "validation": "blocked",
                     "detail": f"Saved SQL could not be validated on this dataset. {error}"}
         return failure("validate", error, state)
-    if state.get("saved") and references != state["saved"]["references"]:
+    if state.get("saved") and state.get("followup") is None and references != state["saved"]["references"]:
         return {"stage": "validate", "status": "rejected", "validation": "blocked",
                 "detail": "The saved query uses tables, columns, or column types that differ in this dataset. Check the schema or run the question again."}
     return {"stage": "validate", "status": "running", "validation": "passed", "references": references,
@@ -211,16 +224,16 @@ def graph_states(graph, initial):
         yield from graph.stream(initial, stream_mode="values")
 
 
-def run(dataset, question, mode="offline", seeded=False, graph=None, saved=None, metric=None):
+def run(dataset, question, mode="offline", seeded=False, graph=None, saved=None, metric=None, followup=None):
     initial = {"dataset": dataset, "question": question, "mode": mode, "seeded": seeded,
                "request_id": uuid4().hex[:12], "started": perf_counter(), "attempts": 0,
-               "validation": "not run", "execution": "not run", "saved": saved, "metric": metric}
+               "validation": "not run", "execution": "not run", "saved": saved, "metric": metric, "followup": followup}
     states = graph_states(graph, initial) if graph else local_states(initial)
     for state in states:
         if "stage" not in state:
             continue
         event = {key: value for key, value in state.items()
-                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result", "saved", "references", "metric"}}
+                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result", "saved", "references", "metric", "followup"}}
         event["elapsed_ms"] = round((perf_counter() - state["started"]) * 1000, 2)
         if state["status"] == "completed":
             event["result"] = state["result"]

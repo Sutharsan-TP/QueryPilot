@@ -146,6 +146,22 @@ h2 { font-size: 14px; letter-spacing: -.01em; font-weight: 720; }
 .dashboard-card { min-width: 0; border: 1px solid var(--line); border-radius: 12px; padding: 13px; overflow-wrap: anywhere; }
 .dashboard-card h3 { margin: 0 0 10px; font-size: 14px; }
 .dashboard-value { display: block; font-size: clamp(24px, 4vw, 36px); color: var(--accent-dark); }
+.followup-panel, .dashboard-sql { margin: 10px 0; font-size: 12px; }
+.followup-panel summary, .dashboard-sql summary { cursor: pointer; color: var(--accent-dark); font-weight: 650; }
+.dashboard-sql pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+#print-report { display: none; }
+
+@media print {
+  body.printing-dashboard { background: white; color: #111; }
+  body.printing-dashboard > :not(#print-report) { display: none !important; }
+  body.printing-dashboard #print-report { display: block; padding: 0; }
+  #print-report .dashboard-cards { display: block; }
+  #print-report .dashboard-card { break-inside: avoid; margin-top: 14px; }
+  #print-report .table-wrap { max-height: none; overflow: visible; }
+  #print-report th { position: static; }
+  #print-report .chart { print-color-adjust: exact; }
+  #print-report > p { margin: 6px 0; }
+}
 .download-button, .topbar-datasets { border: 1px solid #ded6ee; border-radius: 7px; color: var(--accent-dark); background: #fff; padding: 6px 9px; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .download-button:hover:not(:disabled), .topbar-datasets:hover { background: var(--mint); }
 .topbar-datasets { display: none; }

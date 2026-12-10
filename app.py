@@ -204,6 +204,7 @@ class Handler(BaseHTTPRequestHandler):
         mode = payload.get("mode", "offline")
         saved = payload.get("saved")
         metric = payload.get("metric")
+        followup = payload.get("followup")
         seeded = payload.get("repair_demo") is True
         if not dataset:
             self.error(409, "Load a dataset before asking a question.")
@@ -225,6 +226,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.error(400, "Choose either a saved query or a metric definition.")
                 return
             mode, seeded = "offline", False
+        if followup is not None and (not saved or not isinstance(followup, dict)):
+            self.error(400, "Choose a source query and a follow-up filter.")
+            return
         if mode not in ("offline", "ollama", "model") or (mode == "model" and not model_enabled()):
             self.error(400, "This planner mode is unavailable.")
             return
@@ -235,7 +239,7 @@ class Handler(BaseHTTPRequestHandler):
         self.headers_for(200, "application/x-ndjson; charset=utf-8")
         final = None
         try:
-            for event in run(dataset, question.strip(), mode, seeded, self.workspace.graph, saved=saved, metric=metric):
+            for event in run(dataset, question.strip(), mode, seeded, self.workspace.graph, saved=saved, metric=metric, followup=followup):
                 final = event
                 self.wfile.write((json.dumps(event, ensure_ascii=True) + "\n").encode("ascii"))
                 self.wfile.flush()

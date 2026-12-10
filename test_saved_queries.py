@@ -4,7 +4,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from database import health, ingest
+from database import health, ingest, validate
+from planner import seed
 from workflow import run
 
 
@@ -96,3 +97,28 @@ class SavedQueryTests(unittest.TestCase):
             with self.subTest(data=data), self.assertRaises(ValueError):
                 ingest(self.path / f"invalid{number}.db", [("this_week.csv", data)],
                        table_name="weekly_sales", mapping=mapping)
+
+    def test_followup_filters_before_top_n_and_uses_no_model(self):
+        sales = seed(self.path / "sales.db")
+        question = "Top 1 products by revenue"
+        first = list(run(sales, question))[-1]
+        self.assertEqual(first["result"]["rows"][0][0], "Monitor")
+        saved = {key: first[key] for key in ("sql", "references")}
+        with patch("workflow.hosted") as hosted, patch("workflow.local_model") as local:
+            final = list(run(sales, question, saved=saved,
+                             followup={"column": "region", "value": "South"}))[-1]
+            hosted.assert_not_called()
+            local.assert_not_called()
+        self.assertEqual(final["result"]["rows"], [["Notes Pro", 270]])
+        self.assertLess(final["sql"].index("WHERE"), final["sql"].index("GROUP BY"))
+
+    def test_followup_preserves_existing_filter_with_quoted_value(self):
+        source = ingest(self.path / "names.db", [
+            ("regions.csv", b"region,score\nO'Reilly,12\nNorth,15\nO'Reilly,2\n"),
+        ])
+        question = "Sum of scores above ten"
+        sql = "SELECT SUM(score) FROM regions WHERE score > 10;"
+        saved = {"sql": sql, "references": validate(source, sql)}
+        final = list(run(source, question, saved=saved,
+                         followup={"column": "region", "value": "O'Reilly"}))[-1]
+        self.assertEqual(final["result"]["rows"], [[12]])

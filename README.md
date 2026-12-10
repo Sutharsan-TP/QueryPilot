@@ -40,6 +40,11 @@ Presets and snapshots stay in the same browser profile and local app address. A 
 
 The metric builder, result filters, and dashboard refresh use no models or online services. Saved definitions and pins stay in the browser where you created them.
 
+### Print reports and rerun SQL with a filter
+
+- Open **Dashboard**, refresh the cards, and choose **Print report**. The print view includes the active dataset, report time, results, reviewed metric definitions, and SQL for each card. Choose a printer or **Save as PDF** in your browser.
+- In a query result, open **Follow up · rerun SQL**, choose a source column, and enter an exact value such as `Only the South` for the `region` column. QueryPilot adds the predicate before grouping, ranking, and limiting rows, then validates and reruns the SQL locally. This works with simple single-table SELECTs. Text comparisons follow SQLite's equality rules. To return to the original query, open it from **Recent runs**.
+
 ### Optional local model for free-form questions
 
 Install and start [Ollama](https://ollama.com/download), then download the pretrained model once:

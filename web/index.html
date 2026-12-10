@@ -128,6 +128,15 @@
                     <button class="download-button" type="submit">Apply</button>
                     <button class="link-button" id="clear-filter" type="button" hidden>Clear</button>
                   </form>
+                  <details id="followup-panel" class="followup-panel" hidden>
+                    <summary>Follow up · rerun SQL</summary>
+                    <form id="followup-form" class="result-filter">
+                      <label for="followup-column">Filter source rows before recalculating</label>
+                      <select id="followup-column" aria-label="Source filter column" required></select>
+                      <input id="followup-value" aria-label="Source filter value" placeholder="e.g. Only the South" maxlength="600" required>
+                      <button class="download-button" type="submit">Rerun with filter</button>
+                    </form>
+                  </details>
                   <div id="result-table" class="table-wrap"></div>
                   <div id="chart" class="chart" hidden></div>
                 </div>
@@ -202,6 +211,7 @@
       <h2 id="dashboard-title">Dashboard</h2>
       <div class="save-actions">
         <button id="refresh-dashboard" class="download-button" type="button">Refresh all</button>
+        <button id="print-dashboard" class="download-button" type="button" disabled>Print report</button>
         <form method="dialog"><button class="link-button" type="submit">Close</button></form>
       </div>
     </div>
@@ -250,5 +260,6 @@
     </div>
     <div id="comparison-body" class="dialog-body"></div>
   </dialog>
+  <section id="print-report" aria-label="Printable QueryPilot dashboard"></section>
 </body>
 </html>

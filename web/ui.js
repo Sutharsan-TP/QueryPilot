@@ -263,6 +263,14 @@ function renderResult(result) {
     get("filter-form").reset();
     get("filter-column").replaceChildren(...(result?.columns || []).map((column, index) =>
       new Option(column, String(index))));
+    const refs = activeEvents.at(-1)?.references || [];
+    const tables = [...new Set(refs.map(([table]) => table))];
+    const source = tables.length === 1 && dataset?.tables.find((table) => table.name === tables[0]);
+    get("followup-panel").hidden = !source || !result;
+    get("followup-panel").open = false;
+    get("followup-form").reset();
+    get("followup-column").replaceChildren(...(source?.columns || []).map((column) =>
+      new Option(column.name, column.name)));
   }
   get("evidence").hidden = !result;
   if (!result) {
@@ -429,9 +437,9 @@ function savedPayload(entry) {
   return {question: entry.question, mode: "offline", saved: {sql: entry.sql, references: entry.references}};
 }
 
-async function ask(question, seeded = false, saved = null, metric = null) {
+async function ask(question, seeded = false, saved = null, metric = null, followup = null) {
   if (busy || !dataset || !question.trim()) return;
-  if (!saved && openedQuestion) selectSaved(null);
+  if ((!saved || followup) && openedQuestion) selectSaved(null);
   questionInput.value = question;
   setBusy(true);
   activeEvents = [];
@@ -441,6 +449,7 @@ async function ask(question, seeded = false, saved = null, metric = null) {
   try {
     const selectedMode = saved || metric ? "offline" : mode.value;
     const payload = saved ? savedPayload(saved) : {question, mode: selectedMode, repair_demo: seeded, metric};
+    if (followup) payload.followup = followup;
     activeEvents = await fetchRun(payload, (events) => {
       activeEvents = events;
       render(events, true);
@@ -570,6 +579,7 @@ async function refreshDashboard() {
   const status = get("dashboard-status");
   const pinned = savedQuestions.filter((entry) => entry.pinned);
   cards.replaceChildren();
+  get("print-dashboard").disabled = true;
   get("refresh-dashboard").disabled = !dataset || !pinned.length;
   if (!pinned.length) {
     status.textContent = "Open a saved question and pin it to add a card.";
@@ -591,6 +601,9 @@ async function refreshDashboard() {
       if (entry.verified && entry.definition) card.append(element("p", entry.definition, "health-summary"));
       const body = element("div", "Running…");
       card.append(body);
+      const sqlDetails = element("details", undefined, "dashboard-sql");
+      sqlDetails.append(element("summary", "Query SQL"), element("pre", entry.sql));
+      card.append(sqlDetails);
       cards.append(card);
       try {
         const events = await fetchRun(savedPayload(entry));
@@ -613,6 +626,7 @@ async function refreshDashboard() {
       }
     }
     status.textContent = `${completed} of ${pinned.length} cards refreshed from ${activeName}.`;
+    get("print-dashboard").disabled = false;
   } finally {
     setBusy(false);
     get("refresh-dashboard").disabled = false;
@@ -677,6 +691,35 @@ get("open-dashboard").addEventListener("click", () => {
   refreshDashboard();
 });
 get("refresh-dashboard").addEventListener("click", refreshDashboard);
+get("print-dashboard").addEventListener("click", () => {
+  if (busy) return;
+  const cards = get("dashboard-cards").cloneNode(true);
+  cards.removeAttribute("id");
+  for (const details of cards.querySelectorAll("details")) details.open = true;
+  get("print-report").replaceChildren(
+    element("h1", "QueryPilot dashboard"),
+    element("p", get("dashboard-status").textContent),
+    element("p", new Date().toLocaleString()),
+    cards,
+  );
+  document.body.classList.add("printing-dashboard");
+  try {
+    window.print();
+  } finally {
+    document.body.classList.remove("printing-dashboard");
+  }
+});
+get("followup-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const original = activeEvents.at(-1);
+  const text = get("followup-value").value.trim();
+  if (!text || original?.status !== "completed") return;
+  const value = text.replace(/^only\s+(?:the\s+)?/i, "");
+  if (!value) return;
+  const column = get("followup-column").value;
+  const question = `${original.question} · ${column} = ${value}`.slice(0, 600);
+  ask(question, false, {...original, question}, null, {column, value});
+});
 get("question-form").addEventListener("submit", (event) => {
   event.preventDefault();
   ask(questionInput.value.trim(), false, openedQuestion);
