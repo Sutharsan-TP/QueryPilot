@@ -200,7 +200,7 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(question, str) or not 0 < len(question.strip()) <= 600:
             self.error(400, "Enter a question of 1–600 characters.")
             return
-        if mode not in ("offline", "model") or (mode == "model" and not model_enabled()):
+        if mode not in ("offline", "ollama", "model") or (mode == "model" and not model_enabled()):
             self.error(400, "This planner mode is unavailable.")
             return
         if seeded and (not dataset.sample or mode != "offline" or question.strip() != REPAIR_QUESTION):

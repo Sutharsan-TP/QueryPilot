@@ -14,6 +14,19 @@ Open [QueryPilot on this computer](http://127.0.0.1:8765). Use `python -B app.py
 
 Upload a standalone SQLite database (`.sqlite`, `.sqlite3`, or `.db`) or up to eight UTF-8 CSVs with headers and a combined limit of 12 MB. For a database using write-ahead logging, export a standalone copy before uploading. The app opens a temporary copy. CSV headers are normalized and the schema retains the original names. Empty CSV fields become SQL NULL. Uploaded files are removed on replacement, removal, one hour of inactivity, or normal server shutdown. Run history lives in the current browser tab and resets when the dataset changes or the page reloads.
 
+### Optional local model for free-form questions
+
+Install and start [Ollama](https://ollama.com/download), then download the pretrained model once:
+
+```powershell
+ollama pull qwen2.5-coder:1.5b
+python -B app.py
+```
+
+Choose **Ollama (local)** in QueryPilot. The 4-bit [Qwen2.5-Coder 1.5B](https://ollama.com/library/qwen2.5-coder:1.5b) download is approximately 986 MB. QueryPilot uses a 2,048-token context and first tries its existing Offline rules to skip model loading for supported questions. The model receives only the question, schema metadata, and any previous SQL draft and SQLite error during its one allowed repair. SQLite still validates and executes the query. Ollama mode uses loopback and needs neither an API key nor training.
+
+Try **What is the combined revenue from orders above 400?** on the retail dataset and compare the result with the expected **1,355**. Inspect the SQL, since a valid query may still answer a different question. Model speed and accuracy vary by hardware and question. The integration tests use mocked model responses and can be run with `python -B -m unittest test_ollama`. **Offline** remains the default and works when Ollama is unavailable.
+
 ### Optional hosted model
 
 Set `OPENAI_API_KEY` in your local environment and set `QUERYPILOT_MODEL` to an enabled OpenAI model that supports Chat Completions JSON mode and `max_completion_tokens`. Restart the server and select **OpenAI model** in the Planner control. The server sends the question and table and column metadata. Repair can also send the previous SQL and SQLite error. Query result rows stay local. Use a public or synthetic dataset for the demo.

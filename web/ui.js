@@ -135,8 +135,8 @@ function setExamples() {
 
 function setDataset(data) {
   dataset = data.dataset;
-  mode.options[1].disabled = !data.model;
-  if (!data.model) mode.value = "offline";
+  mode.querySelector('option[value="model"]').disabled = !data.model;
+  if (!data.model && mode.value === "model") mode.value = "offline";
   get("engine").textContent = data.engine;
   get("dataset-name").textContent = dataset?.name || "No dataset";
   get("dataset-name").title = dataset?.name || "";
@@ -427,9 +427,13 @@ get("copy-sql").addEventListener("click", async () => {
     notify("Select the visible SQL to copy it.", true);
   }
 });
-mode.addEventListener("change", () => notify(mode.value === "model"
-  ? "OpenAI mode sends the question and table and column metadata to the configured model. Query result rows stay local."
-  : ""));
+mode.addEventListener("change", () => {
+  const messages = {
+    model: "OpenAI mode sends the question and schema metadata to the configured model. Query result rows stay local.",
+    ollama: "Ollama uses Offline rules first and runs Qwen locally for other questions. Start Ollama and download qwen2.5-coder:1.5b once.",
+  };
+  notify(messages[mode.value] || "");
+});
 
 async function initialize() {
   setBusy(true);

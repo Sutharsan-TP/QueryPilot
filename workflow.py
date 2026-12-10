@@ -6,7 +6,7 @@ from typing import TypedDict
 from uuid import uuid4
 
 from database import Dataset, PolicyError, QueryError, execute, validate
-from planner import ProviderError, hosted, offline
+from planner import OLLAMA_MODEL, ProviderError, hosted, local_model, offline
 
 MAX_REPAIRS = 2
 END = "__end__"
@@ -42,11 +42,21 @@ def resolve(state):
 
 def plan(state):
     question = state["question"]
+    source = "Offline rules"
     try:
         if re.match(r"\s*(?:delete|drop|insert|update|alter|create|truncate|attach|pragma|replace)(?:\s|$)", question, re.I):
             proposal = {"status": "rejected", "plan": "This workspace supports read-only analytical questions."}
+        elif state["mode"] == "model":
+            source = "OpenAI"
+            proposal = hosted(question, state["dataset"])
         else:
-            proposal = (hosted if state["mode"] == "model" else offline)(question, state["dataset"])
+            proposal = offline(question, state["dataset"])
+            if state["mode"] == "ollama" and proposal["status"] == "unsupported":
+                try:
+                    proposal = local_model(question, state["dataset"])
+                    source = OLLAMA_MODEL
+                except ProviderError as error:
+                    proposal = {**proposal, "plan": f"{error} Offline mode is still available. {proposal['plan']}"}
     except ProviderError as error:
         return {"stage": "plan", "status": "failed", "detail": str(error)}
     sql = proposal.get("sql", "")
@@ -54,15 +64,16 @@ def plan(state):
     if state["seeded"] and sql:
         sql = sql.replace("SUM(revenue)", "SUM(revnue)", 1)
     return {"stage": "plan", "status": "running" if proposal["status"] == "candidate" else proposal["status"],
-            "plan": proposal["plan"], "detail": proposal["plan"], "sql": sql, "expected_sql": expected_sql,
+            "plan": proposal["plan"], "detail": f"{source} · {proposal['plan']}", "sql": sql, "expected_sql": expected_sql,
             "options": proposal.get("options", []), "validation": "not run", "execution": "not run"}
 
 
 def failure(stage, error, state):
     if isinstance(error, PolicyError):
         return {"stage": stage, "status": "rejected", "validation": "blocked", "detail": str(error)}
-    can_repair = (error.recoverable and state["attempts"] < MAX_REPAIRS
-                  and (state["mode"] == "model" or state["seeded"]))
+    repair_limit = 1 if state["mode"] == "ollama" else MAX_REPAIRS
+    can_repair = (error.recoverable and state["attempts"] < repair_limit
+                  and (state["mode"] in {"model", "ollama"} or state["seeded"]))
     detail = str(error) if can_repair or not error.recoverable else "SQLite could not resolve the query against the schema."
     return {"stage": stage, "status": "repairable" if can_repair else "failed", "feedback": str(error),
             "detail": detail, "validation" if stage == "validate" else "execution": "failed"}
@@ -93,10 +104,11 @@ def repair(state):
                "validation": "pending", "execution": "not run"}
     if state["seeded"] and "no such column: revnue" in state["feedback"]:
         proposal = {"status": "candidate", "sql": state["expected_sql"]}
-    elif state["mode"] == "model":
+    elif state["mode"] in {"model", "ollama"}:
         feedback = {"previous_sql": state["sql"], "sqlite_error": state["feedback"]}
         try:
-            proposal = hosted(state["question"], state["dataset"], feedback)
+            adapter = local_model if state["mode"] == "ollama" else hosted
+            proposal = adapter(state["question"], state["dataset"], feedback)
         except ProviderError as error:
             return {**updates, "status": "failed", "detail": str(error)}
     else:
