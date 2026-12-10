@@ -32,6 +32,8 @@ class State(TypedDict, total=False):
     execution: str
     query_ms: float
     result: dict
+    saved: dict | None
+    references: list
 
 
 def resolve(state):
@@ -42,6 +44,9 @@ def resolve(state):
 
 def plan(state):
     question = state["question"]
+    if state.get("saved"):
+        return {"stage": "plan", "status": "running", "sql": state["saved"]["sql"],
+                "detail": "Reusing saved SQL. The current dataset must pass validation."}
     source = "Offline rules"
     try:
         if re.match(r"\s*(?:delete|drop|insert|update|alter|create|truncate|attach|pragma|replace)(?:\s|$)", question, re.I):
@@ -81,10 +86,16 @@ def failure(stage, error, state):
 
 def check_sql(state):
     try:
-        validate(state["dataset"], state["sql"])
+        references = validate(state["dataset"], state["sql"])
     except (QueryError, PolicyError) as error:
+        if state.get("saved"):
+            return {"stage": "validate", "status": "rejected", "validation": "blocked",
+                    "detail": f"Saved SQL could not be validated on this dataset. {error}"}
         return failure("validate", error, state)
-    return {"stage": "validate", "status": "running", "validation": "passed",
+    if state.get("saved") and references != state["saved"]["references"]:
+        return {"stage": "validate", "status": "rejected", "validation": "blocked",
+                "detail": "The saved query uses tables, columns, or column types that differ in this dataset. Check the schema or run the question again."}
+    return {"stage": "validate", "status": "running", "validation": "passed", "references": references,
             "detail": "SQLite parsed the statement, bound its schema references, and approved read-only access."}
 
 
@@ -195,17 +206,18 @@ def graph_states(graph, initial):
         yield from graph.stream(initial, stream_mode="values")
 
 
-def run(dataset, question, mode="offline", seeded=False, graph=None):
+def run(dataset, question, mode="offline", seeded=False, graph=None, saved=None):
     initial = {"dataset": dataset, "question": question, "mode": mode, "seeded": seeded,
                "request_id": uuid4().hex[:12], "started": perf_counter(), "attempts": 0,
-               "validation": "not run", "execution": "not run"}
+               "validation": "not run", "execution": "not run", "saved": saved}
     states = graph_states(graph, initial) if graph else local_states(initial)
     for state in states:
         if "stage" not in state:
             continue
         event = {key: value for key, value in state.items()
-                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result"}}
+                 if key not in {"dataset", "started", "expected_sql", "feedback", "seeded", "result", "saved", "references"}}
         event["elapsed_ms"] = round((perf_counter() - state["started"]) * 1000, 2)
         if state["status"] == "completed":
             event["result"] = state["result"]
+            event["references"] = state["references"]
         yield event

@@ -24,11 +24,20 @@
           <button class="side-button" id="load-sample" type="button">Use sample</button>
         </div>
         <div class="file-caption">SQLite or CSV · 12 MB total</div>
+        <details class="csv-settings">
+          <summary>CSV table name</summary>
+          <label class="file-caption" for="csv-table-name">Optional for one CSV. Reuse the old table name to run saved SQL.</label>
+          <input id="csv-table-name" maxlength="64" placeholder="e.g. weekly_sales" autocomplete="off">
+        </details>
         <button class="plain-side" id="remove-dataset" type="button" hidden>Remove dataset</button>
       </section>
       <section class="side-section schema-section">
         <div class="side-title">Schema <span id="table-count"></span></div>
         <div id="schema"></div>
+      </section>
+      <section class="side-section">
+        <div class="side-title">Saved questions</div>
+        <div id="saved-questions" class="history"></div>
       </section>
       <section class="side-section history-section">
         <div class="side-title">Recent runs</div>
@@ -59,6 +68,10 @@
             <section class="card question-card" aria-labelledby="ask-label">
               <form id="question-form">
                 <label id="ask-label" for="question">Ask a question</label>
+                <div id="saved-selection" class="saved-selection" hidden>
+                  <strong id="saved-title"></strong>
+                  <button id="close-saved" class="link-button" type="button">Ask a new question</button>
+                </div>
                 <div class="composer">
                   <textarea id="question" maxlength="600" rows="2" required placeholder="What is total revenue by region?"></textarea>
                   <div class="composer-actions">
@@ -87,6 +100,7 @@
                     </div>
                     <div class="result-actions">
                       <span class="row-meta" id="row-meta"></span>
+                      <button type="button" id="save-question" class="download-button">Save question</button>
                       <button type="button" id="download-results" class="download-button" disabled>↓ CSV</button>
                     </div>
                   </div>
@@ -125,6 +139,17 @@
   <dialog id="preview-dialog" aria-labelledby="preview-title">
     <div class="panel-heading"><h2 id="preview-title">Table preview</h2><form method="dialog"><button class="link-button" type="submit">Close</button></form></div>
     <div id="preview-body" class="dialog-body"></div>
+  </dialog>
+  <dialog id="save-dialog" aria-labelledby="save-title">
+    <div class="panel-heading"><h2 id="save-title">Save question</h2></div>
+    <form id="save-form" class="dialog-body save-form">
+      <label for="save-name">Name</label>
+      <input id="save-name" maxlength="100" required autocomplete="off">
+      <div class="save-actions">
+        <button id="cancel-save" class="link-button" type="button">Cancel</button>
+        <button class="primary-button" type="submit">Save</button>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>

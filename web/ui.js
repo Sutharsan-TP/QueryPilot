@@ -29,6 +29,9 @@ let selectedHistory = null;
 let activeEvents = [];
 let busy = false;
 let preferredView = "table";
+let openedQuestion = null;
+let savedQuestions = [];
+const savedKey = "querypilot.saved-questions.v1";
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -71,7 +74,7 @@ function setBusy(value) {
     get(id).disabled = busy;
   }
   get("run-query").disabled = busy || !dataset;
-  get("run-query").textContent = busy ? "Working…" : "Run query →";
+  get("run-query").textContent = busy ? "Working…" : openedQuestion ? "Run saved query →" : "Run query →";
 }
 
 function dataTable(result) {
@@ -100,19 +103,33 @@ function dataTable(result) {
   return table;
 }
 
-async function preview(name) {
+async function inspectTable(name, kind) {
   if (busy) return;
-  get("preview-title").textContent = name + " · preview";
-  get("preview-body").textContent = "Loading rows…";
+  const title = name + (kind === "health" ? " · dataset health" : " · preview");
+  get("preview-title").textContent = title;
+  get("preview-body").textContent = "Inspecting table…";
   get("preview-dialog").showModal();
   try {
     const params = new URLSearchParams({table: name, dataset: dataset.id});
-    const result = await json(await fetch("/api/preview?" + params));
+    const result = await json(await fetch(`/api/${kind}?` + params));
+    if (get("preview-title").textContent !== title) return;
     const wrap = element("div", undefined, "table-wrap");
-    wrap.append(dataTable(result));
-    get("preview-body").replaceChildren(wrap);
+    if (kind === "health") {
+      wrap.append(dataTable({
+        columns: ["Column", "Type", "Missing values", "Missing %"],
+        rows: result.columns.map((column) => [
+          column.name, column.type, column.missing,
+          result.row_count ? formatter.format(column.missing * 100 / result.row_count) + "%" : "—",
+        ]),
+      }));
+      const summary = element("p", `${formatter.format(result.row_count)} rows · ${result.columns.length} columns. Empty or whitespace-only text and NULL values count as missing.`, "health-summary");
+      get("preview-body").replaceChildren(summary, wrap);
+    } else {
+      wrap.append(dataTable(result));
+      get("preview-body").replaceChildren(wrap);
+    }
   } catch (error) {
-    get("preview-body").textContent = error.message;
+    if (get("preview-title").textContent === title) get("preview-body").textContent = error.message;
   }
 }
 
@@ -159,7 +176,9 @@ function setDataset(data) {
       li.append(label, element("small", column.type));
       list.append(li);
     }
-    details.append(element("summary", title), list, button("Preview rows", () => preview(table.name), "plain-side"));
+    details.append(element("summary", title), list,
+      button("Preview rows", () => inspectTable(table.name, "preview"), "plain-side"),
+      button("Health check", () => inspectTable(table.name, "health"), "plain-side"));
     schema.append(details);
   }
   if (!dataset) schema.append(element("p", "Load a dataset to inspect its tables.", "side-empty"));
@@ -169,6 +188,7 @@ function setDataset(data) {
   selectedHistory = null;
   renderHistory();
   render([]);
+  if (openedQuestion) showSavedSql();
 }
 
 function setView(chart) {
@@ -286,6 +306,7 @@ function renderHistory() {
   for (const entry of history) {
     const item = button(entry.question, () => {
       if (busy) return;
+      selectSaved(null);
       selectedHistory = entry;
       activeEvents = entry.events;
       questionInput.value = entry.question;
@@ -299,8 +320,54 @@ function renderHistory() {
   }
 }
 
-async function ask(question, seeded = false) {
+function showSavedSql() {
+  get("sql").textContent = openedQuestion.sql;
+  get("copy-sql").disabled = false;
+  get("answer").textContent = dataset
+    ? `Run this saved query against ${dataset.name}.`
+    : "Upload a dataset to run this saved query.";
+}
+
+function selectSaved(entry) {
+  const wasOpen = Boolean(openedQuestion);
+  openedQuestion = entry;
+  get("saved-selection").hidden = !entry;
+  get("saved-title").textContent = entry?.name || "";
+  questionInput.readOnly = Boolean(entry);
+  get("examples").hidden = Boolean(entry);
+  if (entry) {
+    questionInput.value = entry.question;
+    activeEvents = [];
+    selectedHistory = null;
+    renderHistory();
+    render([]);
+    showSavedSql();
+    get("toggle-dataset").setAttribute("aria-expanded", "false");
+    (dataset ? get("run-query") : get("toggle-dataset")).focus();
+  } else if (wasOpen && !activeEvents.length) {
+    render([]);
+  }
+  setBusy(busy);
+  renderSavedQuestions();
+}
+
+function renderSavedQuestions() {
+  const list = get("saved-questions");
+  list.replaceChildren();
+  if (!savedQuestions.length) {
+    list.append(element("p", "Save a result to run its query again.", "side-empty"));
+    return;
+  }
+  for (const entry of savedQuestions) {
+    const item = button(entry.name, () => { if (!busy) selectSaved(entry); });
+    item.setAttribute("aria-current", String(entry === openedQuestion));
+    list.append(item);
+  }
+}
+
+async function ask(question, seeded = false, saved = null) {
   if (busy || !dataset || !question.trim()) return;
+  if (!saved && openedQuestion) selectSaved(null);
   questionInput.value = question;
   setBusy(true);
   activeEvents = [];
@@ -308,9 +375,10 @@ async function ask(question, seeded = false) {
   renderHistory();
   render(activeEvents, true);
   try {
-    const selectedMode = mode.value;
+    const selectedMode = saved ? "offline" : mode.value;
     const response = await post("/api/query", {
       question, mode: selectedMode, repair_demo: seeded, dataset: dataset.id,
+      ...(saved ? {saved: {sql: saved.sql, references: saved.references}} : {}),
     });
     if (!response.ok) await json(response);
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
@@ -355,7 +423,7 @@ async function switchDataset(path, payload) {
     const body = typeof payload === "function" ? await payload() : payload;
     const result = await json(await post(path, body));
     setDataset(result);
-    questionInput.value = "";
+    if (!openedQuestion) questionInput.value = "";
     notify(result.dataset?.warnings.join(" ") || "");
   } catch (error) {
     notify(error.message, true);
@@ -366,7 +434,38 @@ async function switchDataset(path, payload) {
 
 get("question-form").addEventListener("submit", (event) => {
   event.preventDefault();
-  ask(questionInput.value.trim());
+  ask(questionInput.value.trim(), false, openedQuestion);
+});
+get("close-saved").addEventListener("click", () => {
+  if (busy) return;
+  selectSaved(null);
+  questionInput.value = "";
+  questionInput.focus();
+});
+get("save-question").addEventListener("click", () => {
+  if (busy || activeEvents.at(-1)?.status !== "completed") return;
+  get("save-name").value = activeEvents.at(-1).question.slice(0, 100);
+  get("save-dialog").showModal();
+  get("save-name").select();
+});
+get("cancel-save").addEventListener("click", () => get("save-dialog").close());
+get("save-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const name = get("save-name").value.trim();
+  const final = activeEvents.at(-1);
+  if (!name || final?.status !== "completed") return;
+  const entry = {name, question: final.question, sql: final.sql, references: final.references};
+  get("save-dialog").close();
+  try {
+    if (savedQuestions.length >= 100) throw new Error("This browser already holds 100 saved questions.");
+    const next = [entry, ...savedQuestions];
+    localStorage.setItem(savedKey, JSON.stringify(next));
+    savedQuestions = next;
+    renderSavedQuestions();
+    notify(`Saved "${name}" in this browser.`);
+  } catch (error) {
+    notify(`Could not save the question on this browser. ${error.message}`, true);
+  }
 });
 questionInput.addEventListener("keydown", (event) => {
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
@@ -376,6 +475,7 @@ questionInput.addEventListener("keydown", (event) => {
 });
 get("file-picker").addEventListener("change", (event) => {
   const files = Array.from(event.target.files);
+  const tableName = get("csv-table-name").value.trim();
   event.target.value = "";
   if (!files.length) return;
   if (files.length > 8 || files.reduce((total, file) => total + file.size, 0) > 12 * 1024 * 1024) {
@@ -383,6 +483,7 @@ get("file-picker").addEventListener("change", (event) => {
     return;
   }
   switchDataset("/api/dataset", async () => ({
+    ...(files.length === 1 && /\.csv$/i.test(files[0].name) && tableName ? {table_name: tableName} : {}),
     files: await Promise.all(files.map(async (file) => ({
       name: file.name, data: base64(new Uint8Array(await file.arrayBuffer())),
     }))),
@@ -420,7 +521,7 @@ document.addEventListener("keydown", (event) => {
 });
 get("copy-sql").addEventListener("click", async () => {
   try {
-    await navigator.clipboard.writeText(activeEvents.at(-1).sql);
+    await navigator.clipboard.writeText(activeEvents.at(-1)?.sql || openedQuestion?.sql || "");
     get("copy-sql").textContent = "Copied";
     setTimeout(() => { get("copy-sql").textContent = "Copy"; }, 1400);
   } catch {
@@ -436,6 +537,15 @@ mode.addEventListener("change", () => {
 });
 
 async function initialize() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(savedKey) || "[]");
+    if (Array.isArray(stored)) savedQuestions = stored.filter((entry) =>
+      entry && typeof entry.name === "string" && typeof entry.question === "string"
+      && typeof entry.sql === "string" && Array.isArray(entry.references));
+  } catch {
+    notify("Saved questions could not be read from this browser.", true);
+  }
+  renderSavedQuestions();
   setBusy(true);
   try {
     setDataset(await json(await fetch("/api/dataset")));

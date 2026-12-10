@@ -14,6 +14,15 @@ Open [QueryPilot on this computer](http://127.0.0.1:8765). Use `python -B app.py
 
 Upload a standalone SQLite database (`.sqlite`, `.sqlite3`, or `.db`) or up to eight UTF-8 CSVs with headers and a combined limit of 12 MB. For a database using write-ahead logging, export a standalone copy before uploading. The app opens a temporary copy. CSV headers are normalized and the schema retains the original names. Empty CSV fields become SQL NULL. Uploaded files are removed on replacement, removal, one hour of inactivity, or normal server shutdown. Run history lives in the current browser tab and resets when the dataset changes or the page reloads.
 
+### Save and rerun a question
+
+1. Run a query successfully and click **Save question**. Give it a name you can recognize later.
+2. Reopen QueryPilot in the same browser at the same local address and port. Select the question from **Saved questions**.
+3. Upload a replacement CSV. If its filename changed, expand **CSV table name** before uploading and enter the original table name shown in the schema. This override applies to single CSV uploads.
+4. Click **Run saved query**. QueryPilot validates the exact saved SQL and checks its referenced tables, columns, and declared types against the current dataset. If they differ, rerun the original question as a new query after checking the schema.
+
+The browser stores the name, question, SQL, and schema references. Uploaded files and result rows are excluded from saved questions. Use **Health check** under a table in the sidebar to see its total rows, column types, and missing-value counts and percentages. The check counts SQL NULL and whitespace-only text. Saving, health checks, and replay require no language model or online API.
+
 ### Optional local model for free-form questions
 
 Install and start [Ollama](https://ollama.com/download), then download the pretrained model once:

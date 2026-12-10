@@ -15,7 +15,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from database import MAX_UPLOAD, QueryError, PolicyError, ingest, preview
+from database import MAX_UPLOAD, QueryError, PolicyError, health, ingest, preview
 from planner import model_enabled, seed
 from workflow import compile_langgraph, run
 
@@ -46,10 +46,10 @@ class Workspace:
             if self.dataset and not self.dataset.sample and monotonic() - self.last_access >= IDLE_SECONDS:
                 self.replace(None)
 
-    def upload(self, files):
+    def upload(self, files, table_name=None):
         path = self.directory / f"{uuid4().hex}.sqlite"
         try:
-            dataset = ingest(path, files)
+            dataset = ingest(path, files, table_name)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -128,18 +128,19 @@ class Handler(BaseHTTPRequestHandler):
         with self.workspace.lock:
             if url.path == "/api/dataset":
                 self.send_json(self.workspace.data())
-            elif url.path == "/api/preview" and self.workspace.dataset:
+            elif url.path in {"/api/preview", "/api/health"} and self.workspace.dataset:
                 try:
                     params = parse_qs(url.query)
                     if params.get("dataset", [""])[0] != self.workspace.dataset.path.stem:
                         self.error(409, "The active dataset changed. Reload the workspace.")
                         return
                     table = params.get("table", [""])[0]
-                    result = preview(self.workspace.dataset, table)
+                    inspect_table = health if url.path == "/api/health" else preview
+                    result = inspect_table(self.workspace.dataset, table)
                     self.workspace.last_access = monotonic()
                     self.send_json(result)
-                except (ValueError, QueryError, PolicyError):
-                    self.error(400, "This table preview could not be loaded.")
+                except (ValueError, QueryError, PolicyError) as error:
+                    self.error(400, str(error))
             else:
                 self.error(404, "This resource is unavailable.")
 
@@ -152,7 +153,7 @@ class Handler(BaseHTTPRequestHandler):
             self.error(404, "This action is unavailable.")
             return
         try:
-            payload = self.get_payload(ENCODED_UPLOAD if path == "/api/dataset" else 8192)
+            payload = self.get_payload(ENCODED_UPLOAD if path == "/api/dataset" else 256_000)
         except (ValueError, TimeoutError):
             self.error(400, "Invalid request or upload size. The file limit is 12 MB combined.")
             return
@@ -175,7 +176,10 @@ class Handler(BaseHTTPRequestHandler):
                                 isinstance(item.get(key), str) for key in ("name", "data")):
                             raise ValueError("The upload has an invalid file entry.")
                         entries.append((item["name"], base64.b64decode(item["data"], validate=True)))
-                    self.workspace.upload(entries)
+                    table_name = payload.get("table_name")
+                    if table_name is not None and not isinstance(table_name, str):
+                        raise ValueError("The CSV table name must be text.")
+                    self.workspace.upload(entries, table_name)
                 self.send_json(self.workspace.data())
         except UnicodeError:
             self.error(400, "Save the upload as UTF-8 CSV and try again.")
@@ -190,6 +194,7 @@ class Handler(BaseHTTPRequestHandler):
         dataset = self.workspace.dataset
         question = payload.get("question")
         mode = payload.get("mode", "offline")
+        saved = payload.get("saved")
         seeded = payload.get("repair_demo") is True
         if not dataset:
             self.error(409, "Load a dataset before asking a question.")
@@ -200,6 +205,12 @@ class Handler(BaseHTTPRequestHandler):
         if not isinstance(question, str) or not 0 < len(question.strip()) <= 600:
             self.error(400, "Enter a question of 1–600 characters.")
             return
+        if saved is not None:
+            if (not isinstance(saved, dict) or not isinstance(saved.get("sql"), str)
+                    or not isinstance(saved.get("references"), list)):
+                self.error(400, "This saved query is missing its SQL or schema information.")
+                return
+            mode, seeded = "offline", False
         if mode not in ("offline", "ollama", "model") or (mode == "model" and not model_enabled()):
             self.error(400, "This planner mode is unavailable.")
             return
@@ -210,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
         self.headers_for(200, "application/x-ndjson; charset=utf-8")
         final = None
         try:
-            for event in run(dataset, question.strip(), mode, seeded, self.workspace.graph):
+            for event in run(dataset, question.strip(), mode, seeded, self.workspace.graph, saved=saved):
                 final = event
                 self.wfile.write((json.dumps(event, ensure_ascii=True) + "\n").encode("ascii"))
                 self.wfile.flush()
