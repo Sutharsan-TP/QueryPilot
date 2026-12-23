@@ -146,13 +146,13 @@ async function inspectTable(name, kind) {
     const wrap = element("div", undefined, "table-wrap");
     if (kind === "health") {
       wrap.append(dataTable({
-        columns: ["Column", "Type", "Missing values", "Missing %"],
+        columns: ["Column", "Type", "Missing values", "Missing %", "Repeated non-NULL values"],
         rows: result.columns.map((column) => [
           column.name, column.type, column.missing,
-          result.row_count ? formatter.format(column.missing * 100 / result.row_count) + "%" : "—",
+          result.row_count ? formatter.format(column.missing * 100 / result.row_count) + "%" : "—", column.repeated,
         ]),
       }));
-      const summary = element("p", `${formatter.format(result.row_count)} rows · ${result.columns.length} columns. Empty or whitespace-only text and NULL values count as missing.`, "health-summary");
+      const summary = element("p", `${formatter.format(result.row_count)} rows · ${result.columns.length} columns. Blank text and NULL count as missing. Repeated values are useful for checking candidate keys.`, "health-summary");
       get("preview-body").replaceChildren(summary, wrap);
     } else {
       wrap.append(dataTable(result));
@@ -220,6 +220,7 @@ function setDataset(data) {
   activeEvents = [];
   selectedHistory = null;
   renderHistory();
+  renderSavedQuestions();
   render([]);
   if (openedQuestion) showSavedSql();
   if (get("analytics-form")) mountAnalytics();
@@ -345,6 +346,9 @@ function render(events, waiting = false) {
   get("results").setAttribute("aria-busy", String(waiting && !finished));
   get("result-status").dataset.status = status;
   get("result-status").textContent = labels[status];
+  const sources = new Set(final?.status === "completed" ? final.references?.map(([table]) => table) : []);
+  get("query-sources").replaceChildren(...[...sources].map(table =>
+    button("Preview source · " + table, () => inspectTable(table, "preview"), "download-button")));
   get("answer").textContent = finished ? final.detail : waiting ? "The workflow is running…" :
     "Run a question to see the answer and its supporting rows.";
   get("elapsed").textContent = typeof final?.elapsed_ms === "number" ? `${formatter.format(final.elapsed_ms)} ms` : "";
@@ -431,13 +435,28 @@ function renderSavedQuestions() {
   }
   const search = get("search-saved").value.trim().toLowerCase();
   const matches = savedQuestions.filter((entry) =>
-    [entry.name, entry.question, entry.definition].some((text) => text?.toLowerCase().includes(search)));
+    [entry.name, entry.question, entry.definition, ...(entry.tags || [])].some((text) => text?.toLowerCase().includes(search)));
   if (!matches.length) list.append(element("p", "No saved questions match.", "side-empty"));
   for (const entry of matches) {
     const item = button(entry.name, () => { if (!busy) { location.hash = "querypilot"; showService(); selectSaved(entry); } });
     item.setAttribute("aria-current", String(entry === openedQuestion));
     if (entry.verified) item.append(element("small", "Reviewed SQL"));
-    list.append(item);
+    const compatible = dataset && entry.references.every(([table, column, type]) =>
+      dataset.tables.some(candidate => candidate.name === table && (!column ||
+        candidate.columns.some(field => field.name === column && field.type === type))));
+    item.append(element("small", [entry.source, entry.lastRun && new Date(entry.lastRun).toLocaleDateString(),
+      compatible ? "Schema matches" : "Reconnect or check schema", ...(entry.tags || [])].filter(Boolean).join(" · ")));
+    const tags = button("Edit tags", () => {
+      if (busy) return;
+      const value = prompt("Comma-separated tags", (entry.tags || []).join(", "));
+      if (value === null) return;
+      try {
+        const updated = {...entry, tags:value.split(",").map(tag => tag.trim().slice(0, 40)).filter(Boolean).slice(0, 8)};
+        persistQuestions(savedQuestions.map(item => item === entry ? updated : item));
+        if (openedQuestion === entry) openedQuestion = updated;
+      } catch (error) { notify(error.message, true); }
+    }, "plain-side");
+    list.append(item, tags);
   }
 }
 
@@ -485,6 +504,13 @@ async function ask(question, seeded = false, saved = null, metric = null, follow
       activeEvents = events;
       render(events, true);
     });
+    if (saved && !followup && activeEvents.at(-1)?.status === "completed") {
+      const updated = {...saved, lastRun:new Date().toISOString(), source:dataset.name};
+      try {
+        persistQuestions(savedQuestions.map(item => item === saved ? updated : item));
+        if (openedQuestion === saved) openedQuestion = updated;
+      } catch { notify("The query ran, but the Library could not save its run date.", true); }
+    }
     const entry = {question, events: activeEvents, mode: selectedMode,
       time: new Date().toLocaleTimeString([], {hour: "numeric", minute: "2-digit"})};
     history = [entry, ...history].slice(0, 8);
@@ -511,7 +537,8 @@ async function switchDataset(path, payload, onError = (error) => notify(error.me
   notify(path === "/api/dataset" ? "Importing dataset…" : "");
   try {
     const body = typeof payload === "function" ? await payload() : payload;
-    const result = await json(await post(path, body));
+    if (path === "/api/dataset" && dataset && !await approveImport(body)) return false;
+    const result = await json(await post(path, path === "/api/dataset" && dataset ? {...body, expected_dataset:dataset.id} : body));
     setDataset(result);
     rememberDataset(result.dataset);
     if (!openedQuestion) questionInput.value = "";
@@ -875,7 +902,7 @@ get("save-form").addEventListener("submit", (event) => {
   const final = activeEvents.at(-1);
   if (!name || final?.status !== "completed") return;
   const verified = get("save-verified").checked;
-  const entry = {name, question: final.question, sql: final.sql, references: final.references,
+  const entry = {name, source:dataset.name, lastRun:new Date().toISOString(), question: final.question, sql: final.sql, references: final.references,
     ...(final.join ? {join: final.join} : {}),
     verified, definition: verified ? get("save-definition").value.trim() : ""};
   get("save-dialog").close();
@@ -1167,17 +1194,26 @@ function showInvestigation(report, options) {
   heading.focus();
 }
 
-get("launch-investigation").addEventListener("click", () => {
+function openInvestigation(metric) {
+  if (busy || !dataset) return;
   clearInvestigation();
   get("inv-form").reset();
   get("inv-table").replaceChildren(...dataset.tables.map(t => new Option(t.name)));
+  if (metric) get("inv-table").value = metric.table;
   investigationColumns();
+  if (metric) {
+    get("inv-measure").value = metric.measure;
+    if ([...get("inv-group").options].some(option => option.value === metric.group)) {
+      get("inv-group").value = metric.group;
+    }
+  }
   if (dataset.sample) {
     get("inv-before").value = "2026-07";
     get("inv-after").value = "2026-08";
   }
   investigation.showModal();
-});
+}
+get("launch-investigation").addEventListener("click", () => openInvestigation());
 get("inv-table").addEventListener("change", investigationColumns);
 get("inv-form").addEventListener("input", clearInvestigation);
 investigation.addEventListener("close", clearInvestigation);
@@ -1302,17 +1338,37 @@ function mountAnalytics() {
     measure.replaceChildren(new Option("Count rows", ""),
       ...fields.filter(field => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(field.type))
         .map(field => new Option("Sum " + field.name, field.name)));
-    if (dataset.sample) measure.value = "revenue";
+    const scatter = chartType.value === "scatter";
+    const histogram = chartType.value === "histogram";
+    const raw = scatter || histogram;
+    get("analytics-group-label").textContent = scatter ? "X axis" : histogram ? "Numeric field"
+      : chartType.value === "line" ? "Date column" : "Break down by";
+    get("analytics-measure-label").textContent = scatter ? "Y axis" : "Measure";
+    measure.closest("label").hidden = histogram;
+    if (chartType.value === "stacked") {
+      get("analytics-group-label").textContent = "Group by";
+      get("analytics-measure-label").textContent = "Stack by";
+      measure.replaceChildren(...fields.map(field => new Option(field.name)));
+      measure.value = fields.find(field => field.name !== group.value)?.name || group.value;
+    }
+    if (raw) {
+      const numeric = fields.filter(field => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(field.type));
+      group.replaceChildren(...numeric.map(field => new Option(field.name)));
+      measure.replaceChildren(...numeric.map(field => new Option(field.name)));
+      if (dataset.sample) {
+        group.value = "revenue";
+        measure.value = "profit";
+      } else if (numeric.length > 1) measure.selectedIndex = 1;
+    } else if (dataset.sample) measure.value = "revenue";
+    if (chartType.value === "line") {
+      const date = fields.find(field => /date|time/i.test(field.name));
+      if (date) group.value = date.name;
+    }
   }
   populateColumns();
   form.querySelector("button").disabled = busy;
   table.addEventListener("change", populateColumns);
-  chartType.addEventListener("change", () => {
-    const trend = chartType.value === "line";
-    get("analytics-group-label").textContent = trend ? "Date column" : "Break down by";
-    const dateField = [...group.options].find(option => /date|time/i.test(option.value));
-    if (trend && dateField) group.value = dateField.value;
-  });
+  chartType.addEventListener("change", populateColumns);
   form.addEventListener("change", () => {
     output.replaceChildren();
     status.textContent = "Build the chart to apply your selections.";
@@ -1329,23 +1385,33 @@ function mountAnalytics() {
     status.textContent = "Calculating…";
     output.replaceChildren();
     try {
+      if (chartType.value === "stacked") {
+        const fields = [group.value, measure.value];
+        const result = await json(await post("/api/analytics-rows", {dataset:dataset.id, table:table.value, fields, stacked:true}));
+        const chart = {type:"stacked", title:`Row count by ${fields.join(" and ")}`, source:dataset.name,
+          result, created:new Date().toISOString()};
+        if (renderStacked(chart, output, status)) {
+          output.append(button("Pin chart to Reports", () => pinAnalyticsChart(chart, status), "download-button analytics-pin"));
+        }
+        return;
+      }
+      if (["scatter", "histogram"].includes(chartType.value)) {
+        const fields = chartType.value === "scatter" ? [group.value, measure.value] : [group.value];
+        const result = await json(await post("/api/analytics-rows", {dataset:dataset.id, table:table.value, fields}));
+        renderDistribution(chartType.value, result, fields, output, status);
+        return;
+      }
       const final = (await fetchRun({question: "Build analytics chart", mode: "offline", metric})).at(-1);
       if (final.status !== "completed") throw new Error(final.detail || "Could not calculate this metric.");
-      const chart = {type: chartType.value, title, source: dataset.name, result: final.result};
+      const chart = {type: chartType.value, title, source: dataset.name, result: final.result, metric};
       if (showAnalyticsChart(chart, output, status)) {
+        output.append(button("Investigate a change", () => {
+          location.hash = "querypilot";
+          showService();
+          openInvestigation(chart.metric);
+        }, "download-button analytics-pin"));
         output.append(button("Pin chart to Reports", () => {
-          try {
-            const charts = readReportCharts();
-            if (charts.some(item => JSON.stringify(item) === JSON.stringify(chart))) {
-              status.textContent = "This chart is already pinned.";
-              return;
-            }
-            if (charts.length >= 8) throw new Error("Reports holds up to eight chart snapshots.");
-            localStorage.setItem(chartStorageKey, JSON.stringify([...charts, chart]));
-            status.textContent = "Chart snapshot pinned to Reports.";
-          } catch (error) {
-            status.textContent = error.message || "Could not save the chart in this browser.";
-          }
+          pinAnalyticsChart(chart, status);
         }, "download-button analytics-pin"));
       }
     } catch (error) {
@@ -1403,24 +1469,59 @@ function readReportCharts() {
 
 function renderReportCharts(container) {
   const section = element("section", undefined, "report-charts");
-  section.append(element("h2", "Pinned charts"));
+  section.append(element("h2", "Pinned charts"), button("Print report", printPinnedReport, "download-button"));
   try {
     const charts = readReportCharts();
     if (!charts.length) section.append(element("p", "Pin a chart in Analytics to see it here."));
     for (const [index, chart] of charts.entries()) {
       const card = element("article");
       const status = element("p", undefined, "analytics-status");
-      card.append(element("p", chart.source + " · Saved snapshot", "analytics-status"));
-      showAnalyticsChart(chart, card, status);
-      card.append(status, button("Remove pinned chart", () => {
+      const date = chart.created ? " · " + new Date(chart.created).toLocaleDateString() : "";
+      card.append(element("p", chart.source + (chart.metric ? " · Refreshable · Saved result" : " · Saved snapshot") + date, "analytics-status"));
+      if (chart.note) card.append(element("p", chart.note, "report-note"));
+      if (chart.type === "finding") {
+        const table = element("div", undefined, "table-wrap");
+        table.append(dataTable(chart.result));
+        card.append(element("h3", chart.title), table);
+      } else showAnalyticsChart(chart, card, status);
+      const controls = element("div", undefined, "report-controls");
+      function changeReport(change) {
         try {
-          localStorage.setItem(chartStorageKey, JSON.stringify(readReportCharts().filter((_, i) => i !== index)));
+          const current = readReportCharts();
+          change(current);
+          localStorage.setItem(chartStorageKey, JSON.stringify(current));
           section.remove();
           renderReportCharts(container);
         } catch {
-          status.textContent = "Could not remove this chart from browser storage.";
+          status.textContent = "Could not save the report changes.";
         }
-      }, "download-button analytics-pin"));
+      }
+      for (const [label, offset] of [["Move up", -1], ["Move down", 1]]) {
+        const other = index + offset;
+        const move = button(label, () => !busy && changeReport(items => {
+          [items[index], items[other]] = [items[other], items[index]];
+        }), "download-button");
+        move.disabled = other < 0 || other >= charts.length;
+        controls.append(move);
+      }
+      controls.append(button("Edit finding", () => {
+        if (busy) return;
+        const note = prompt("Report finding", chart.note || "");
+        if (note !== null) changeReport(items => { items[index] = {...items[index], note:note.trim().slice(0, 1000)}; });
+      }, "download-button"), button("Remove pinned chart", () => !busy && changeReport(items => {
+        items.splice(index, 1);
+      }), "download-button"));
+      if (chart.metric) controls.append(button("Refresh from active data", async () => {
+        if (busy || !dataset) return;
+        setBusy(true);
+        try {
+          const final = (await fetchRun({question:"Refresh report chart", mode:"offline", metric:chart.metric})).at(-1);
+          if (final.status !== "completed") throw new Error(final.detail);
+          changeReport(items => { items[index] = {...chart, result:final.result, source:dataset.name, created:new Date().toISOString()}; });
+        } catch (error) { status.textContent = error.message; }
+        finally { setBusy(false); }
+      }, "download-button"));
+      card.append(status, controls);
       section.append(card);
     }
   } catch {
@@ -1431,6 +1532,7 @@ function renderReportCharts(container) {
 
 function showAnalyticsChart(chart, output, status) {
   const {type, title, result} = chart;
+  if (type === "stacked") return renderStacked(chart, output, status);
   if (type !== "line") {
     renderAnalytics(result, title, output, status);
     return Boolean(output.querySelector(".analytics-bars"));
@@ -1537,7 +1639,9 @@ function listProjects() {
     const row = button("", () => enterProject(project), "project-row");
     row.append(element("span", "", "project-icon"), element("strong", project.name),
       element("small", project.sourceName || "Add data"), element("span", "›"));
-    list.append(row);
+    const actions = element("div", undefined, "portable-project-row");
+    actions.append(row, button("Export", () => exportProject(project), "download-button"));
+    list.append(actions);
   }
   if (!list.children.length) list.append(element("p", "No matching projects."));
 }
@@ -1562,6 +1666,8 @@ function renderProjects(content) {
     }
   };
   get("project-search").oninput = listProjects;
+  get("import-project").onclick = () => get("project-file").click();
+  get("project-file").onchange = event => importProject(event.target.files[0]);
   const model = content.querySelector(".sculpture");
   model.onclick = () => model.setAttribute("aria-pressed", String(model.getAttribute("aria-pressed") !== "true"));
   listProjects();
@@ -1630,3 +1736,271 @@ async function configureDesktopUpdates() {
   install.onclick = () => requestUpdate("install");
 }
 configureDesktopUpdates();
+try {
+  if (localStorage.getItem("querypilot.planner") === "ollama") mode.value = "ollama";
+} catch {}
+mode.addEventListener("change", () => {
+  try { localStorage.setItem("querypilot.planner", mode.value === "ollama" ? "ollama" : "offline"); }
+  catch { notify("The planner preference applies to this session only."); }
+});
+
+function pinAnalyticsChart(chart, status) {
+  try {
+    const charts = readReportCharts();
+    if (charts.some(item => item.title === chart.title && item.source === chart.source &&
+        JSON.stringify(item.result) === JSON.stringify(chart.result))) {
+      status.textContent = "This chart is already pinned.";
+      return;
+    }
+    if (charts.length >= 8) throw new Error("Reports holds up to eight chart snapshots.");
+    localStorage.setItem(chartStorageKey, JSON.stringify([...charts, {...chart, created:chart.created || new Date().toISOString()}]));
+    status.textContent = "Chart snapshot pinned to Reports.";
+  } catch (error) {
+    status.textContent = error.message || "Could not save the chart in this browser.";
+  }
+}
+
+function renderDistribution(type, result, fields, output, status) {
+  const indices = fields.map(field => result.columns.indexOf(field.slice(0, 150)));
+  const rows = result.rows.filter(row => indices.every(index => Number.isFinite(row[index])));
+  if (!rows.length) {
+    status.textContent = "No rows with numeric values in the selected fields.";
+    return;
+  }
+  status.textContent = result.truncated
+    ? `Preview of ${rows.length} rows. The query reached its result limit, so counts and selections cover this preview.`
+    : `${rows.length} rows with numeric values. Select a mark to inspect its source rows.`;
+  const title = type === "scatter" ? fields[1] + " vs. " + fields[0] : "Distribution of " + fields[0];
+  const card = element("section", undefined, "analytics-card");
+  const plot = element("div", undefined, type === "scatter" ? "scatter-plot" : "histogram-plot");
+  plot.setAttribute("role", "group");
+  plot.setAttribute("aria-label", title);
+  const evidence = element("section", undefined, "distribution-evidence");
+
+  function addMark(label, matches, className) {
+    const mark = button("", () => {
+      for (const sibling of plot.children) sibling.setAttribute("aria-pressed", String(sibling === mark));
+      const selected = {...result, rows: matches};
+      const table = element("div", undefined, "table-wrap");
+      table.append(dataTable(selected));
+      evidence.replaceChildren(element("h3", label), table,
+        button("Pin selection to Reports", () => pinAnalyticsChart({
+          type: "finding", title: title + " · " + label, source: dataset.name, result: selected
+        }, pinStatus), "download-button analytics-pin"), pinStatus);
+    }, className);
+    const pinStatus = element("p", undefined, "analytics-status");
+    pinStatus.setAttribute("role", "status");
+    mark.setAttribute("aria-label", label);
+    mark.setAttribute("aria-pressed", "false");
+    mark.title = label;
+    plot.append(mark);
+    return mark;
+  }
+
+  function axis(index) {
+    const values = rows.map(row => row[index]);
+    const min = Math.min(...values), max = Math.max(...values);
+    const scale = Math.max(Math.abs(min), Math.abs(max), Number.MIN_VALUE);
+    const spread = max / scale - min / scale;
+    return {min, max, position: value => spread ? (value / scale - min / scale) / spread : .5};
+  }
+
+  const x = axis(indices[0]);
+  if (type === "scatter") {
+    const y = axis(indices[1]);
+    const groups = new Map();
+    for (const row of rows) {
+      const pair = JSON.stringify(indices.map(index => row[index]));
+      if (!groups.has(pair)) groups.set(pair, []);
+      groups.get(pair).push(row);
+    }
+    for (const matches of groups.values()) {
+      const [xValue, yValue] = indices.map(index => matches[0][index]);
+      const label = `${fields[0]} ${formatter.format(xValue)} · ${fields[1]} ${formatter.format(yValue)} · ${matches.length} rows`;
+      const mark = addMark(label, matches, "scatter-point");
+      mark.style.left = `${3 + 94 * x.position(xValue)}%`;
+      mark.style.bottom = `${3 + 94 * y.position(yValue)}%`;
+    }
+    card.append(element("h2", title), element("p",
+      `${fields[1]} ↑ ${formatter.format(y.min)} to ${formatter.format(y.max)}`, "distribution-axis"), plot,
+      element("p", `${fields[0]} → ${formatter.format(x.min)} to ${formatter.format(x.max)}`, "distribution-axis"));
+  } else {
+    const count = x.min === x.max ? 1 : Math.min(12, Math.ceil(Math.sqrt(rows.length)));
+    const bins = Array.from({length:count}, () => []);
+    for (const row of rows) {
+      const bin = Math.max(0, Math.min(count - 1, Math.floor(x.position(row[indices[0]]) * count)));
+      bins[bin].push(row);
+    }
+    const tallest = Math.max(...bins.map(bin => bin.length));
+    const edge = fraction => x.min * (1 - fraction) + x.max * fraction;
+    for (const [index, matches] of bins.entries()) {
+      const label = `${formatter.format(edge(index / count))}–${formatter.format(edge((index + 1) / count))} · ${matches.length} rows`;
+      const mark = addMark(label, matches, "histogram-bin");
+      const fill = element("span", String(matches.length));
+      fill.style.height = Math.max(8, 100 * matches.length / tallest) + "%";
+      mark.append(fill);
+    }
+    card.append(element("h2", title), plot,
+      element("p", `${formatter.format(x.min)} to ${formatter.format(x.max)} · Equal-width bins`, "distribution-axis"));
+  }
+  card.append(evidence);
+  output.append(card);
+}
+
+async function approveImport(body) {
+  const joins = savedQuestions.filter(entry => entry.join).slice(0, 12);
+  const preview = await json(await post("/api/import-preview", {...body, joins:joins.map(entry => entry.join)}));
+  const before = new Map(dataset.tables.map(table => [table.name, table]));
+  const lines = preview.candidate.tables.map(table => {
+    const old = before.get(table.name);
+    before.delete(table.name);
+    if (!old) return "New table: " + table.name;
+    const oldFields = new Map(old.columns.map(field => [field.name, field.type]));
+    const changed = table.columns.filter(field => oldFields.get(field.name) !== field.type).map(field => field.name);
+    const removed = old.columns.filter(field => !table.columns.some(item => item.name === field.name)).map(field => field.name);
+    const counts = old.count === null || table.count === null ? "" : ` · ${old.count} → ${table.count} rows`;
+    return table.name + counts + (changed.length ? " · added or changed: " + changed.join(", ") : "")
+      + (removed.length ? " · removed: " + removed.join(", ") : "");
+  });
+  for (const name of before.keys()) lines.push("Removed table: " + name);
+  for (const [index, check] of preview.checks.entries()) {
+    if (check.error) lines.push(joins[index].name + ": " + check.error);
+    else if (check.duplicate || check.unmatched) {
+      lines.push(`${joins[index].name}: ${check.duplicate} rows with duplicate matches, ${check.unmatched} unmatched rows.`);
+    }
+  }
+  return confirm("Review data replacement\n\n" + [...lines, ...preview.candidate.warnings].join("\n") + "\n\nReplace the active dataset?");
+}
+
+function storedProjectList(key, project) {
+  return JSON.parse(localStorage.getItem(project.id === "default" ? key : key + "." + project.id) || "[]");
+}
+
+async function exportProject(project) {
+  if (busy) return;
+  try {
+    const source = project.id === currentProject.id && dataset &&
+      confirm("Include a copy of the active dataset? Cancel exports the project metadata and saved results only.")
+      ? await json(await fetch("/api/project-source?" + new URLSearchParams({dataset:dataset.id}))) : null;
+    const bundle = {format:"querypilot-project", version:1, name:project.name,
+      sourceName:project.sourceName, sample:project.sourceId === "retail", source,
+      questions:storedProjectList("querypilot.saved-questions.v1", project),
+      charts:storedProjectList("querypilot.reportCharts.v1", project)};
+    const url = URL.createObjectURL(new Blob([JSON.stringify(bundle)], {type:"application/json"}));
+    const link = element("a");
+    link.href = url;
+    link.download = "querypilot-project.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) { notify(error.message, true); }
+}
+
+async function importProject(file) {
+  if (!file || busy) return;
+  setBusy(true);
+  try {
+    if (file.size > 24 * 1024 * 1024) throw new Error("The project exceeds the 24 MB import limit.");
+    const bundle = JSON.parse(await file.text());
+    if (bundle?.format !== "querypilot-project" || bundle.version !== 1 ||
+        typeof bundle.name !== "string" || !bundle.name.trim() ||
+        !Array.isArray(bundle.questions) || bundle.questions.length > 100 ||
+        !Array.isArray(bundle.charts) || bundle.charts.length > 8) {
+      throw new Error("Choose a QueryPilot project export.");
+    }
+    if (bundle.questions.some(entry => !entry || typeof entry.name !== "string" ||
+        typeof entry.question !== "string" || typeof entry.sql !== "string" ||
+        !Array.isArray(entry.references) || entry.references.some(ref => !Array.isArray(ref) || ref.length !== 3) ||
+        (entry.tags && (!Array.isArray(entry.tags) || entry.tags.some(tag => typeof tag !== "string")))) ||
+        bundle.charts.some(chart => !chart || typeof chart.title !== "string" ||
+          !["bar", "line", "finding", "stacked"].includes(chart.type) ||
+          !Array.isArray(chart.result?.columns) || !Array.isArray(chart.result?.rows) ||
+          chart.result.rows.some(row => !Array.isArray(row)))) {
+      throw new Error("The project contains invalid saved items.");
+    }
+    if ((bundle.source || bundle.sample) && dataset && !dataset.sample &&
+        !confirm("Open the imported dataset in place of the current upload?")) return;
+    const project = {id:crypto.randomUUID(), name:bundle.name.trim().slice(0, 70),
+      sourceId:null, sourceName:String(bundle.sourceName || "").slice(0, 200)};
+    const questionsKey = "querypilot.saved-questions.v1." + project.id;
+    const chartsKey = "querypilot.reportCharts.v1." + project.id;
+    try {
+      localStorage.setItem(questionsKey, JSON.stringify(bundle.questions));
+      localStorage.setItem(chartsKey, JSON.stringify(bundle.charts));
+      if (bundle.source || bundle.sample) {
+        const data = bundle.source
+          ? await json(await post("/api/dataset", {files:[bundle.source]}))
+          : await json(await post("/api/sample", {}));
+        project.sourceId = data.dataset.id;
+        project.sourceName = data.dataset.name;
+      }
+      setBusy(false);
+      enterProject(project);
+    } catch (error) {
+      localStorage.removeItem(questionsKey);
+      localStorage.removeItem(chartsKey);
+      throw error;
+    }
+  } catch (error) { notify(error.message, true); }
+  finally {
+    setBusy(false);
+    if (get("project-file")) get("project-file").value = "";
+  }
+}
+
+function renderStacked(chart, output, status) {
+  const {result, title} = chart;
+  if (!result.rows.length || result.truncated) {
+    status.textContent = result.truncated ? "Too many group combinations. Choose broader categories." : "No groups to chart.";
+    return false;
+  }
+  const groups = new Map();
+  const categories = new Map();
+  for (const [group, category, count] of result.rows) {
+    if (!groups.has(group)) groups.set(group, []);
+    if (!categories.has(category)) categories.set(category, categories.size);
+    groups.get(group).push([category, count]);
+  }
+  const name = value => value === null ? "(missing)" : String(value);
+  const totals = [...groups.values()].map(items => items.reduce((sum, [, count]) => sum + count, 0));
+  const max = Math.max(...totals);
+  const card = element("section", undefined, "analytics-card");
+  card.append(element("h2", title));
+  const selected = element("p", "Select a segment to see its row count.", "analytics-status");
+  selected.setAttribute("role", "status");
+  for (const [group, items] of groups) {
+    const row = element("div", undefined, "stacked-row");
+    const bar = element("div", undefined, "stacked-track");
+    for (const [category, count] of items) {
+      const label = `${name(group)} · ${name(category)} · ${formatter.format(count)} rows`;
+      const segment = button("", () => { selected.textContent = label; }, "stacked-segment");
+      segment.setAttribute("aria-label", label);
+      segment.title = label;
+      segment.style.width = 100 * count / max + "%";
+      segment.style.backgroundColor = `hsl(${(categories.get(category) * 137 + 230) % 360} 58% 44%)`;
+      bar.append(segment);
+    }
+    row.append(element("span", name(group)), bar);
+    card.append(row);
+  }
+  const details = element("details");
+  const wrap = element("div", undefined, "table-wrap");
+  wrap.append(dataTable({...result, columns:[...result.columns.slice(0,2), "Rows"]}));
+  details.append(element("summary", "View chart data"), wrap);
+  card.append(selected, details);
+  output.append(card);
+  status.textContent = `${groups.size} groups across ${categories.size} categories.`;
+  return true;
+}
+
+function printPinnedReport() {
+  const source = document.querySelector(".report-charts");
+  const copy = source.cloneNode(true);
+  copy.querySelectorAll(".report-controls, .report-charts > button").forEach(node => node.remove());
+  copy.querySelectorAll("details").forEach(node => { node.open = true; });
+  const originalCanvases = source.querySelectorAll("canvas");
+  copy.querySelectorAll("canvas").forEach((canvas, index) => canvas.getContext("2d").drawImage(originalCanvases[index], 0, 0));
+  get("print-report").replaceChildren(element("h1", currentProject.name), copy);
+  document.body.classList.add("printing-dashboard");
+  try { window.print(); }
+  finally { document.body.classList.remove("printing-dashboard"); }
+}

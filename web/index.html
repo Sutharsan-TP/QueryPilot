@@ -153,7 +153,7 @@
               </div>
             </section>
           </div>
-          <details class="workings"><summary>Behind the answer <small>Workflow and SQL</small></summary><div class="inspector">
+          <details class="workings"><summary>Inspect <small>SQL and workflow</small></summary><div id="query-sources" class="result-actions"></div><div class="inspector">
             <section class="card trace-card" aria-labelledby="trace-title">
               <div class="panel-heading">
                 <div class="panel-label"><span class="panel-icon" aria-hidden="true">⌁</span><h2 id="trace-title">Workflow trace</h2></div>
@@ -182,6 +182,7 @@
   <dialog id="preferences-dialog" aria-label="Settings">
     <div class="panel-heading"><h2>Settings</h2><form method="dialog"><button class="link-button">Done</button></form></div>
     <div class="dialog-body studio-settings">
+      <h3>Preferences</h3>
       <label>Appearance<select id="appearance"><option value="light">Light</option><option value="dark">Dark</option></select></label>
               <label class="mode-switch"><span>Planner</span>
           <select id="mode" aria-label="Planner mode">
@@ -215,7 +216,7 @@
   <template id="project-home">
     <section class="studio-banner">
       <div><h1>Recent projects</h1>
-        <div class="project-actions"><button class="primary-button" id="start-project">＋ New project</button><button id="sample-project">Open sample</button></div>
+        <div class="project-actions"><button class="primary-button" id="start-project">＋ New project</button><button id="sample-project">Open sample</button><button id="import-project">Import project</button><input type="file" id="project-file" accept=".json" hidden></div>
       </div>
       <button class="sculpture" aria-label="Expand data layers" aria-pressed="false">
         <span class="assembly" aria-hidden="true">
@@ -230,9 +231,9 @@
     <section class="analytics-panel" aria-label="Build a chart">
       <form id="analytics-form">
         <label>Table<select id="analytics-table" required></select></label>
-        <label>Measure<select id="analytics-measure"></select></label>
+        <label><span id="analytics-measure-label">Measure</span><select id="analytics-measure"></select></label>
         <label><span id="analytics-group-label">Break down by</span><select id="analytics-group" required></select></label>
-        <label>Chart type<select id="analytics-type"><option value="bar">Bars</option><option value="line">Trend line</option></select></label>
+        <label>Chart type<select id="analytics-type"><option value="bar">Bars</option><option value="line">Trend line</option><option value="scatter">Scatterplot</option><option value="histogram">Histogram</option><option value="stacked">Stacked bars</option></select></label>
         <button class="primary-button">Build chart</button>
       </form>
       <p class="analytics-status" id="analytics-status" role="status"></p>

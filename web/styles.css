@@ -491,3 +491,33 @@ body[data-service] .topbar { background:var(--studio-toolbar,#f8f9fc); }
 [data-appearance=dark] .trend-chart { background:#fff; border-radius:8px; }
 :focus-visible { outline:2px solid var(--accent); outline-offset:3px; }
 #desktop-updates p { margin:8px 0; }
+
+.scatter-plot,.histogram-plot { height:260px; margin-block:14px; border:1px solid var(--line); border-radius:12px; }
+.scatter-plot { position:relative; background:repeating-linear-gradient(0deg,transparent 0 19%,var(--line) 20%); }
+.scatter-point { position:absolute; translate:-50% 50%; width:15px; height:15px; border-radius:50%; border:2px solid #fff; background:#6366db; padding:0; }
+.scatter-point:is(:hover,:focus-visible,[aria-pressed=true]) { z-index:1; background:#ed9140; }
+.histogram-plot { display:flex; align-items:stretch; gap:4px; padding:12px; }
+.histogram-bin { flex:1; min-width:0; background:transparent; border:0; display:flex; align-items:end; padding:0; }
+.histogram-bin span { width:100%; border-radius:6px 6px 0 0; background:#5459bd; color:#fff; padding-top:3px; }
+.histogram-bin:is(:hover,[aria-pressed=true]) span { background:#864524; }
+.distribution-axis { color:var(--muted); font-size:13px; }
+.distribution-evidence:not(:empty) { margin-top:22px; }
+.distribution-evidence h3 { margin-bottom:8px; }
+
+.portable-project-row { display:flex; align-items:center; gap:10px; margin-bottom:9px; }
+.portable-project-row .project-row { margin-bottom:0; min-width:0; }
+
+.stacked-row { display:grid; grid-template-columns:minmax(70px,22%) 1fr; gap:12px; align-items:center; margin:10px 0; }
+.stacked-row span { overflow-wrap:anywhere; }
+.stacked-track { display:flex; height:23px; background:var(--line); border-radius:7px; overflow:hidden; }
+.stacked-segment { padding:0; border:0; border-right:1px solid #fff; min-width:0; }
+.stacked-segment:is(:hover,:focus-visible) { filter:brightness(1.35); outline-offset:-3px; }
+.report-controls { display:flex; flex-wrap:wrap; gap:6px; margin-top:12px; }
+.report-note { white-space:pre-wrap; }
+@media print {
+  html[data-appearance] #print-report { color:#111; background:#fff; }
+  html[data-appearance] #print-report :is(.analytics-card, .dashboard-card, article, table, th, td, .analytics-bar) { color:#111; background:#fff; }
+  #print-report :is(.analytics-status, .distribution-axis, .analytics-selection) { color:#333; }
+  #print-report .report-charts article { break-inside:avoid; }
+  #print-report :is(.stacked-segment, meter) { print-color-adjust:exact; }
+}

@@ -313,7 +313,7 @@ def health(dataset, table):
     if not schema:
         raise ValueError("Unknown table.")
     columns = [quote(column["name"]) for column in schema["columns"]]
-    counts = []
+    counts, repeats = [], []
     try:
         with readonly(dataset.path) as connection:
             authorize(dataset, connection)
@@ -321,11 +321,15 @@ def health(dataset, table):
                 missing = [f"COUNT(CASE WHEN {column} IS NULL OR "
                            f"(TYPEOF({column})='text' AND TRIM({column}, ' \t\r\n\v\f')='') THEN 1 END)"
                            for column in columns[offset:offset + 20]]
-                sql = f"SELECT COUNT(*), {', '.join(missing)} FROM {quote(table)}"
+                duplicate = [f"COUNT({column}) - COUNT(DISTINCT {column})"
+                             for column in columns[offset:offset + 20]]
+                sql = f"SELECT COUNT(*), {', '.join(missing + duplicate)} FROM {quote(table)}"
                 row_count, *batch = connection.execute(sql).fetchone()
-                counts.extend(batch)
+                counts.extend(batch[:len(missing)])
+                repeats.extend(batch[len(missing):])
     except sqlite3.Error as error:
         translate_error(error)
     return {"row_count": row_count, "columns": [
-        {**column, "missing": count} for column, count in zip(schema["columns"], counts)
+        {**column, "missing": count, "repeated": repeat}
+        for column, count, repeat in zip(schema["columns"], counts, repeats)
     ]}

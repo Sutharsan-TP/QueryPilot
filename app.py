@@ -15,7 +15,7 @@ from time import monotonic
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
-from database import MAX_UPLOAD, QueryError, PolicyError, health, ingest, open_csv, preview
+from database import execute, quote, validate, MAX_UPLOAD, QueryError, PolicyError, health, ingest, open_csv, preview
 from investigations import investigate
 from joins import check_join
 from planner import model_enabled, seed
@@ -128,7 +128,16 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(content)
             return
         with self.workspace.lock:
-            if url.path == "/api/dataset":
+            if url.path == "/api/project-source":
+                dataset = self.workspace.dataset
+                requested = parse_qs(url.query).get("dataset", [""])[0]
+                if not dataset or requested != dataset.path.stem:
+                    self.error(409, "Reconnect the project data before exporting it.")
+                elif dataset.path.stat().st_size > MAX_UPLOAD:
+                    self.error(400, "This dataset exceeds the portable project size limit.")
+                else:
+                    self.send_json({"name": "project-data.sqlite", "data": base64.b64encode(dataset.path.read_bytes()).decode("ascii")})
+            elif url.path == "/api/dataset":
                 self.send_json(self.workspace.data())
             elif url.path in {"/api/preview", "/api/health"} and self.workspace.dataset:
                 try:
@@ -151,11 +160,11 @@ class Handler(BaseHTTPRequestHandler):
             self.error(403, "Use the local QueryPilot address.")
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers", "/api/join-check", "/api/investigate"}:
+        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers", "/api/join-check", "/api/investigate", "/api/analytics-rows", "/api/import-preview"}:
             self.error(404, "This action is unavailable.")
             return
         try:
-            payload = self.get_payload(ENCODED_UPLOAD if path in {"/api/dataset", "/api/csv-headers"} else 256_000)
+            payload = self.get_payload(ENCODED_UPLOAD if path in {"/api/dataset", "/api/csv-headers", "/api/import-preview"} else 256_000)
         except (ValueError, TimeoutError):
             self.error(400, "Invalid request or upload size. The file limit is 12 MB combined.")
             return
@@ -163,6 +172,35 @@ class Handler(BaseHTTPRequestHandler):
             with self.workspace.lock:
                 if path == "/api/query":
                     self.ask(payload)
+                    return
+                if path == "/api/analytics-rows":
+                    dataset = self.workspace.dataset
+                    if not dataset or payload.get("dataset") != dataset.path.stem:
+                        self.error(409, "The active dataset changed. Reopen Analytics.")
+                        return
+                    table = next((item for item in dataset.tables if item["name"] == payload.get("table")), None)
+                    fields = payload.get("fields")
+                    if not table or not isinstance(fields, list) or not 1 <= len(fields) <= 2:
+                        raise ValueError("Select a table and one or two numeric fields.")
+                    names = [column["name"] for column in table["columns"]]
+                    if any(not isinstance(field, str) or field not in names for field in fields):
+                        raise ValueError("Choose fields from this table.")
+                    if payload.get("stacked") is True:
+                        if len(fields) != 2 or fields[0] == fields[1]:
+                            raise ValueError("Choose two different grouping fields.")
+                        first, second = map(quote, fields)
+                        sql = (f"SELECT {first}, {second}, COUNT(*) FROM {quote(table['name'])} "
+                               f"GROUP BY {first}, {second} ORDER BY 1, 2")
+                        validate(dataset, sql)
+                        self.workspace.last_access = monotonic()
+                        self.send_json(execute(dataset, sql))
+                        return
+                    projection = ", ".join(map(quote, names))
+                    predicate = " AND ".join(f"typeof({quote(field)}) IN ('integer', 'real')" for field in fields)
+                    sql = f"SELECT {projection} FROM {quote(table['name'])} WHERE {predicate}"
+                    self.workspace.last_access = monotonic()
+                    validate(dataset, sql)
+                    self.send_json(execute(dataset, sql))
                     return
                 if path == "/api/investigate":
                     dataset = self.workspace.dataset
@@ -208,6 +246,25 @@ class Handler(BaseHTTPRequestHandler):
                     table_name = payload.get("table_name")
                     if table_name is not None and not isinstance(table_name, str):
                         raise ValueError("The CSV table name must be text.")
+                    if path == "/api/import-preview":
+                        joins = payload.get("joins", [])
+                        if not isinstance(joins, list) or len(joins) > 12 or any(not isinstance(join, dict) for join in joins):
+                            raise ValueError("Invalid saved join list.")
+                        with TemporaryDirectory(dir=self.workspace.directory) as stage:
+                            candidate = ingest(Path(stage) / "preview.sqlite", entries, table_name, payload.get("mapping"))
+                            checks = []
+                            for definition in joins:
+                                try:
+                                    _, stats = check_join(candidate, definition)
+                                    checks.append(stats)
+                                except (ValueError, QueryError, PolicyError) as error:
+                                    checks.append({"error": str(error)})
+                            self.send_json({"candidate": candidate.metadata(), "checks": checks})
+                        return
+                    expected = payload.get("expected_dataset")
+                    if expected is not None and (not self.workspace.dataset or self.workspace.dataset.path.stem != expected):
+                        self.error(409, "The active dataset changed after the preview. Upload again to review the replacement.")
+                        return
                     self.workspace.upload(entries, table_name, payload.get("mapping"))
                 self.send_json(self.workspace.data())
         except UnicodeError:
