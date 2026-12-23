@@ -35,7 +35,21 @@ let openedQuestion = null;
 let savedQuestions = [];
 let resultFilter = null;
 let renderedResult = null;
-const savedKey = "querypilot.saved-questions.v1";
+const projectsKey = "querypilot.projects.v1";
+let projects = [{id: "default", name: "My workspace"}];
+let currentProject = projects[0];
+try {
+  const stored = JSON.parse(localStorage.getItem(projectsKey));
+  if (Array.isArray(stored) && stored.length) projects = stored;
+  currentProject = projects.find(item => item.id === sessionStorage.getItem("querypilot.active")) || projects[0];
+  document.documentElement.dataset.appearance = localStorage.getItem("querypilot.theme") || "light";
+} catch {
+  notify("Browser storage is unavailable.", true);
+}
+function projectKey(key) {
+  return currentProject.id === "default" ? key : key + "." + currentProject.id;
+}
+const savedKey = projectKey("querypilot.saved-questions.v1");
 const presetKey = "querypilot.csv-presets.v1";
 let presets = [];
 let pendingMapping = null;
@@ -499,6 +513,7 @@ async function switchDataset(path, payload, onError = (error) => notify(error.me
     const body = typeof payload === "function" ? await payload() : payload;
     const result = await json(await post(path, body));
     setDataset(result);
+    rememberDataset(result.dataset);
     if (!openedQuestion) questionInput.value = "";
     notify(result.dataset?.warnings.join(" ") || "");
     return true;
@@ -1075,7 +1090,11 @@ async function initialize() {
   renderPresets();
   setBusy(true);
   try {
-    setDataset(await json(await fetch("/api/dataset")));
+    const data = await json(await fetch("/api/dataset"));
+    if (currentProject.sourceId === undefined && currentProject.id === "default") rememberDataset(data.dataset);
+    if (currentProject.sourceId !== data.dataset?.id) data.dataset = null;
+    setDataset(data);
+    if (!dataset && currentProject.sourceId) notify("Reconnect " + currentProject.sourceName + " in Data to continue.");
   } catch {
     notify("The QueryPilot server is unavailable. Start it and reload the page.", true);
   } finally {
@@ -1084,7 +1103,6 @@ async function initialize() {
   if (dataset?.sample && location.hash === "#querypilot") await ask(sampleQuestion);
 }
 
-initialize();
 
 const investigation = get("investigation");
 let investigationVersion = 0;
@@ -1180,7 +1198,7 @@ get("inv-form").addEventListener("submit", async event => {
 });
 
 const services = {
-  home: ["Workplace home", "Choose where to start."],
+  home: ["Recent projects", "Choose where to start."],
   data: ["Data center", "Upload files, inspect tables, and check data quality."],
   querypilot: ["QueryPilot", "Ask questions and investigate changes in your data."],
   analytics: ["Analytics", "Build a chart from your active dataset and explore the values behind it."],
@@ -1189,7 +1207,7 @@ const services = {
 };
 const dataTools = [get("dataset-tools"), document.querySelector(".schema-section")];
 const libraryTools = [get("question-library"), document.querySelector(".history-section")];
-const chartStorageKey = "querypilot.reportCharts.v1";
+const chartStorageKey = projectKey("querypilot.reportCharts.v1");
 const motionPreference = matchMedia("(prefers-reduced-motion: no-preference)");
 const navMarker = element("span", undefined, "nav-marker");
 navMarker.setAttribute("aria-hidden", "true");
@@ -1222,13 +1240,14 @@ function revealService(page, activeLink, previousBounds) {
 }
 function showService() {
   const key = Object.hasOwn(services, location.hash.slice(1)) ? location.hash.slice(1) : "home";
+  document.body.classList.remove("rail-open");
   if (document.body.dataset.service === key) return;
   const previousBounds = navMarker.isConnected ? navMarker.getBoundingClientRect() : null;
   document.body.dataset.service = key;
   get("analysis-page").hidden = key !== "querypilot";
   get("service-page").hidden = key === "querypilot";
   get("open-dashboard").hidden = key !== "reports";
-  document.querySelector(".mode-switch").hidden = key !== "querypilot";
+  get("project-name").textContent = key === "home" ? "Workspace" : currentProject.name;
   document.querySelectorAll(".workspace-nav a").forEach(link => {
     if (link.hash === "#" + key) link.setAttribute("aria-current","page");
     else link.removeAttribute("aria-current");
@@ -1238,16 +1257,7 @@ function showService() {
   content.replaceChildren();
   get("service-title").textContent = services[key][0];
   get("service-help").textContent = services[key][1];
-  if (key === "home") {
-    const grid = element("div", undefined, "service-grid");
-    for (const [id, [title, description]] of Object.entries(services).slice(1)) {
-      const link = element("a");
-      link.href = "#" + id;
-      link.append(element("strong",title), element("span",description));
-      grid.append(link);
-    }
-    content.append(grid);
-  }
+  if (key === "home") renderProjects(content);
   if (key === "analytics") mountAnalytics();
   if (key === "data") content.append(...dataTools);
   if (key === "library") content.append(...libraryTools);
@@ -1258,7 +1268,7 @@ function showService() {
 }
 window.addEventListener("hashchange", () => {
   showService();
-  if (document.activeElement === document.body) {
+  if (document.activeElement === document.body && document.body.dataset.service !== "home") {
     if (document.body.dataset.service === "querypilot") questionInput.focus();
     else get("service-title").focus();
   }
@@ -1489,3 +1499,134 @@ function showAnalyticsChart(chart, output, status) {
   status.textContent = points.length + " dates shown in chronological order.";
   return true;
 }
+
+function storeProject(project) {
+  const latest = JSON.parse(localStorage.getItem(projectsKey)) || projects;
+  projects = [project, ...latest.filter(item => item.id !== project.id)];
+  localStorage.setItem(projectsKey, JSON.stringify(projects));
+}
+
+function rememberDataset(source) {
+  currentProject.sourceId = source?.id || null;
+  currentProject.sourceName = source?.name || "";
+  try {
+    storeProject(currentProject);
+    if (get("project-list")) listProjects();
+  } catch {
+    notify("Could not save project details in this browser.", true);
+  }
+}
+
+function enterProject(project) {
+  if (busy) return;
+  try {
+    storeProject(project);
+    sessionStorage.setItem("querypilot.active", project.id);
+    window.history.replaceState(null, "", "#data");
+    location.reload();
+  } catch {
+    notify("Enable browser storage to open projects.", true);
+  }
+}
+
+function listProjects() {
+  const list = get("project-list");
+  list.replaceChildren();
+  const search = get("project-search").value.trim().toLowerCase();
+  for (const project of projects.filter(item => item.name.toLowerCase().includes(search))) {
+    const row = button("", () => enterProject(project), "project-row");
+    row.append(element("span", "", "project-icon"), element("strong", project.name),
+      element("small", project.sourceName || "Add data"), element("span", "›"));
+    list.append(row);
+  }
+  if (!list.children.length) list.append(element("p", "No matching projects."));
+}
+
+function renderProjects(content) {
+  content.append(get("project-home").content.cloneNode(true));
+  get("start-project").onclick = () => {
+    get("create-project").reset();
+    get("new-project").showModal();
+  };
+  get("sample-project").onclick = async () => {
+    if (busy) return;
+    if (dataset && !dataset.sample && !confirm("Opening the sample replaces the active upload. You can reconnect the original file later. Continue?")) return;
+    setBusy(true);
+    try {
+      const sample = await json(await post("/api/sample", {}));
+      setBusy(false);
+      enterProject({id:"sample", name:"Retail sales", sourceId:sample.dataset.id, sourceName:"Retail sales"});
+    } catch (error) {
+      notify(error.message, true);
+      setBusy(false);
+    }
+  };
+  get("project-search").oninput = listProjects;
+  const model = content.querySelector(".sculpture");
+  model.onclick = () => model.setAttribute("aria-pressed", String(model.getAttribute("aria-pressed") !== "true"));
+  listProjects();
+}
+
+get("cancel-project").onclick = () => get("new-project").close();
+get("create-project").onsubmit = event => {
+  event.preventDefault();
+  const name = get("new-name").value.trim();
+  if (!name || busy) return;
+  get("new-project").close();
+  enterProject({id:crypto.randomUUID(), name, sourceId:null});
+};
+get("preferences").onclick = () => get("preferences-dialog").showModal();
+document.querySelector(".studio-rail").addEventListener("click", event => {
+  if (event.target.closest("a")) document.body.classList.remove("rail-open");
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") document.body.classList.remove("rail-open");
+});
+get("appearance").value = document.documentElement.dataset.appearance || "light";
+get("appearance").onchange = event => {
+  document.documentElement.dataset.appearance = event.target.value;
+  try { localStorage.setItem("querypilot.theme", event.target.value); }
+  catch { notify("Appearance applies to this session only."); }
+};
+get("rail-toggle").onclick = () => document.body.classList.toggle(
+  matchMedia("(max-width: 780px)").matches ? "rail-open" : "rail-closed");
+initialize();
+
+async function configureDesktopUpdates() {
+  let desktop;
+  try {
+    desktop = await json(await fetch("/api/desktop"));
+  } catch {
+    return; // The browser edition has no desktop host.
+  }
+  get("desktop-updates").hidden = false;
+  const status = get("update-status");
+  const check = get("check-update");
+  const install = get("install-update");
+  status.textContent = "Installed version " + desktop.version;
+  check.disabled = !desktop.updates;
+  let available = null;
+  async function requestUpdate(action) {
+    check.disabled = install.disabled = true;
+    status.textContent = action === "check" ? "Checking GitHub…" : "Downloading and verifying the installer…";
+    try {
+      const update = await json(await post("/api/desktop/update", {action, version: available}));
+      if (update.started) {
+        status.textContent = "Setup opened. Close QueryPilot before continuing in Setup.";
+        install.hidden = true;
+        return;
+      }
+      available = update.version;
+      install.hidden = !available;
+      status.textContent = available ? "Version " + available + " is available." : "No newer Windows release is available.";
+    } catch (error) {
+      install.hidden = true;
+      status.textContent = error.message;
+    } finally {
+      check.disabled = install.disabled = false;
+    }
+  }
+  check.onclick = () => requestUpdate("check");
+  install.onclick = () => requestUpdate("install");
+}
+configureDesktopUpdates();

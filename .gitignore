@@ -3,3 +3,7 @@ __pycache__/
 .venv/
 .env
 .env.*
+
+/QueryPilot.spec
+/build/
+/dist/

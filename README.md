@@ -122,3 +122,16 @@ The fixed evaluation covers 44 questions across two schemas, labelled with expec
 | `workflow.py` | Stateful routing, validation, repair, execution, and summaries |
 | `web/` | Browser workspace, schema, tables, charts, trace, and recent runs |
 | `benchmark.py` | Reproducible evaluation and JSON report |
+
+## Windows desktop build
+
+Install the packages in requirements-windows.txt and make NSIS available on PATH.
+Run `build-windows.ps1` to produce `dist/QueryPilot-Setup.exe`. The app uses
+the Microsoft Edge WebView2 Runtime and stores projects and preferences in
+the current Windows user's QueryPilot WebView profile.
+
+For an update, bump VERSION in desktop.py and publish QueryPilot-Setup.exe
+as an asset on a stable GitHub release tagged with that version (for example,
+v0.2.0). Settings checks the latest stable release and verifies the downloaded
+installer against the SHA-256 digest returned by GitHub. Close QueryPilot
+before continuing with an upgrade installer.

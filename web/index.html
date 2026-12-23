@@ -23,17 +23,7 @@
           <input id="file-picker" type="file" accept=".sqlite,.sqlite3,.db,.csv" multiple>
           <button class="side-button" id="load-sample" type="button">Use sample</button>
         </div>
-        <div class="file-caption">SQLite or CSV · 12 MB total</div>
-        <div class="preset-controls">
-          <label for="csv-preset">CSV import preset</label>
-          <select id="csv-preset"><option value="">No preset</option></select>
-          <button id="save-preset" class="plain-side" type="button" hidden>Save current CSV as preset</button>
-        </div>
-        <details class="csv-settings">
-          <summary>CSV table name</summary>
-          <label class="file-caption" for="csv-table-name">Optional for one CSV. Reuse the old table name to run saved SQL.</label>
-          <input id="csv-table-name" maxlength="64" placeholder="e.g. weekly_sales" autocomplete="off">
-        </details>
+        <div class="file-caption">SQLite or CSV · 12 MB total · Import options in Settings</div>
         <button class="plain-side" id="remove-dataset" type="button" hidden>Remove dataset</button>
       </section>
       <section class="side-section schema-section">
@@ -51,25 +41,24 @@
       </section>
       <p class="side-footer"><span aria-hidden="true">◈</span> Read-only SQLite workspace</p>
     </aside>
-    <div class="app">
-      <header class="topbar">
-        <nav class="workspace-nav" aria-label="Workplace services">
-          <a href="#home">Home</a>
+    <aside class="studio-rail" id="studio-rail">
+      <a class="wordmark" href="#home"><span>Q</span>QueryPilot</a>
+              <nav class="workspace-nav" aria-label="Workplace services">
+          <a href="#home">Projects</a>
           <a id="toggle-dataset" href="#data">Data</a>
           <a href="#querypilot">QueryPilot</a>
           <a href="#analytics">Analytics</a>
           <a href="#library">Library</a>
           <a href="#reports">Reports</a>
         </nav>
-        <div class="topbar-actions">
-        <label class="mode-switch"><span>Planner</span>
-          <select id="mode" aria-label="Planner mode">
-            <option value="offline">Offline</option>
-            <option value="ollama">Ollama (local)</option>
-            <option value="model" disabled>OpenAI model</option>
-          </select>
-        </label>
-        </div>
+
+      <button id="preferences">⚙ &nbsp; Settings</button>
+    </aside>
+    <div class="app">
+      <header class="topbar">
+        <button id="rail-toggle" aria-controls="studio-rail" aria-label="Toggle sidebar">☰</button>
+        <strong id="project-name"></strong>
+        <a class="ask-shortcut" href="#querypilot">Ask QueryPilot <kbd>Ctrl K</kbd></a>
       </header>
       <div id="notification" class="notification" role="status" hidden></div>
       <main id="service-page" class="workspace service-page">
@@ -79,8 +68,8 @@
       <main id="analysis-page" class="workspace" hidden>
         <div class="main-heading">
           <div>
-            <h1>What changed?</h1>
-            <p>Compare two months, find which groups moved the total, and test what happens when you leave one out.</p><button id="launch-investigation" class="hero-action" type="button" disabled>Investigate a change <span aria-hidden="true">↗</span></button>
+            <h1>QueryPilot</h1>
+            <button id="launch-investigation" class="hero-action" type="button" disabled>Investigate a change <span aria-hidden="true">↗</span></button>
           </div>
           <div class="hero-dataset">
             <span>Active dataset</span>
@@ -186,10 +175,57 @@
             </section>
           </div></details>
         </div>
-        <footer class="footer"><span id="request-id"></span><span>Use public or synthetic data for the PBL demo.</span></footer>
+        <footer class="footer"><span id="request-id"></span><span></span></footer>
       </main>
     </div>
   </div>
+  <dialog id="preferences-dialog" aria-label="Settings">
+    <div class="panel-heading"><h2>Settings</h2><form method="dialog"><button class="link-button">Done</button></form></div>
+    <div class="dialog-body studio-settings">
+      <label>Appearance<select id="appearance"><option value="light">Light</option><option value="dark">Dark</option></select></label>
+              <label class="mode-switch"><span>Planner</span>
+          <select id="mode" aria-label="Planner mode">
+            <option value="offline">Offline</option>
+            <option value="ollama">Ollama (local)</option>
+            <option value="model" disabled>OpenAI model</option>
+          </select>
+        </label>
+
+      <section id="desktop-updates" hidden><h3>Windows updates</h3><p id="update-status" role="status"></p><button type="button" id="check-update" class="download-button">Check for updates</button> <button type="button" id="install-update" class="primary-button" hidden>Open installer</button></section>
+      <details><summary>CSV import options</summary>        <div class="preset-controls">
+          <label for="csv-preset">CSV import preset</label>
+          <select id="csv-preset"><option value="">No preset</option></select>
+          <button id="save-preset" class="plain-side" type="button" hidden>Save current CSV as preset</button>
+        </div>
+        <details class="csv-settings">
+          <summary>CSV table name</summary>
+          <label class="file-caption" for="csv-table-name">Optional for one CSV. Reuse the old table name to run saved SQL.</label>
+          <input id="csv-table-name" maxlength="64" placeholder="e.g. weekly_sales" autocomplete="off">
+        </details>
+</details>
+    </div>
+  </dialog>
+  <dialog id="new-project" aria-label="New project">
+    <form id="create-project" class="dialog-body save-form">
+      <h2>New project</h2><label for="new-name">Project name</label>
+      <input id="new-name" required pattern=".*\S.*" maxlength="70" autocomplete="off" placeholder="Weekly operations">
+      <div class="save-actions"><button id="cancel-project" type="button" class="link-button">Cancel</button><button class="primary-button">Create project</button></div>
+    </form>
+  </dialog>
+  <template id="project-home">
+    <section class="studio-banner">
+      <div><h1>Recent projects</h1>
+        <div class="project-actions"><button class="primary-button" id="start-project">＋ New project</button><button id="sample-project">Open sample</button></div>
+      </div>
+      <button class="sculpture" aria-label="Expand data layers" aria-pressed="false">
+        <span class="assembly" aria-hidden="true">
+          <i class="plate base"></i><i class="plate mesh"></i><i class="plate core"></i><i class="plate glass"></i>
+        </span>
+      </button>
+    </section>
+    <div class="project-list-heading"><h2>On this device</h2><input type="search" id="project-search" placeholder="Search projects" aria-label="Search projects"></div>
+    <div id="project-list"></div>
+  </template>
   <template id="analytics-template">
     <section class="analytics-panel" aria-label="Build a chart">
       <form id="analytics-form">
