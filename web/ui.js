@@ -1,6 +1,7 @@
 "use strict";
 
 import {canCompare, comparePeriods} from "./period.mjs";
+import {agentPatchApplied, undoAgentPatch} from "./agent_history.mjs";
 
 const get = (id) => document.getElementById(id);
 const questionInput = get("question");
@@ -183,6 +184,8 @@ function setExamples() {
 function setDataset(data) {
   dataset = data.dataset;
   if (document.body.dataset.service === "data") renderLineage();
+  mode.querySelector('option[value="gemini"]').disabled = !data.gemini;
+  if (data.gemini && localStorage.getItem("querypilot.planner") === "gemini") mode.value = "gemini";
   mode.querySelector('option[value="model"]').disabled = !data.model;
   if (!data.model && mode.value === "model") mode.value = "offline";
   get("engine").textContent = data.engine;
@@ -505,17 +508,18 @@ function savedPayload(entry) {
     ...(entry.join ? {join: entry.join} : {})};
 }
 
-async function ask(question, seeded = false, saved = null, metric = null, followup = null, join = null) {
+async function ask(question, seeded = false, saved = null, metric = null, followup = null, join = null, requestedMode = null) {
   if (busy || !dataset || !question.trim()) return;
   if ((!saved || followup) && openedQuestion) selectSaved(null);
   questionInput.value = question;
+  const autoReport = get("auto-report").checked;
   setBusy(true);
   activeEvents = [];
   selectedHistory = null;
   renderHistory();
   render(activeEvents, true);
   try {
-    const selectedMode = saved || metric || join ? "offline" : mode.value;
+    const selectedMode = saved || metric || join ? "offline" : (requestedMode || mode.value);
     const payload = saved ? savedPayload(saved) : {question, mode: selectedMode, repair_demo: seeded, metric};
     if (followup) payload.followup = followup;
     if (join) payload.join = join;
@@ -523,7 +527,14 @@ async function ask(question, seeded = false, saved = null, metric = null, follow
       activeEvents = events;
       render(events, true);
     });
-    if (saved && !followup && activeEvents.at(-1)?.status === "completed") {
+    const completed = activeEvents.at(-1);
+    if (autoReport && completed?.status === "completed" && completed.result) {
+      const status = element("span");
+      pinAnalyticsChart({type:"finding", title:question.slice(0,140), source:dataset.name,
+        result:completed.result, sql:completed.sql, note:completed.detail}, status);
+      notify(status.textContent);
+    }
+    if (saved && !followup && completed?.status === "completed") {
       const updated = {...saved, lastRun:new Date().toISOString(), source:dataset.name};
       try {
         persistQuestions(savedQuestions.map(item => item === saved ? updated : item));
@@ -1126,6 +1137,7 @@ get("copy-sql").addEventListener("click", async () => {
 mode.addEventListener("change", () => {
   const messages = {
     model: "OpenAI mode sends the question and schema metadata to the configured model. Query result rows stay local.",
+    gemini: "Gemini may receive your question and schema when Offline rules need help. Result rows stay on this device.",
     ollama: "Ollama uses Offline rules first and runs Qwen locally for other questions. Start Ollama and download qwen2.5-coder:1.5b once.",
   };
   notify(messages[mode.value] || "");
@@ -1314,6 +1326,8 @@ const services = {
   analytics: ["Analytics", "Build a chart from your active dataset and explore the values behind it."],
   library: ["Question library", "Reopen saved questions and revisit recent runs."],
   canvas: ["Dashboard canvas", "Arrange and resize charts."],
+  developer: ["Developer Mode", "Review and apply edits to a local QueryPilot checkout."],
+  agent: ["Agent", "Review and run a local CSV comparison."],
   workflows: ["Workflows", "Run a local analysis across a dataset."],
   scenarios: ["Scenario Lab", "Explore how changes to inputs affect revenue."],
   reports: ["Reports", "Open your pinned metrics, refresh their values, or print a dashboard."]
@@ -1379,6 +1393,8 @@ function showService() {
   if (key === "library") content.append(...libraryTools);
   if (key === "reports") renderReportCharts(content);
   if (key === "canvas") renderCanvas(content);
+  if (key === "agent") mountAgentPanel(content);
+  if (key === "developer") mountDeveloperMode(content);
   if (key === "workflows") renderWorkflows(content);
   if (key === "scenarios") renderScenarios(content);
   revealService(get(key === "querypilot" ? "analysis-page" : "service-page"),
@@ -1578,6 +1594,7 @@ function renderReportCharts(container) {
     notify("Report title saved.");
   },"download-button"));
   section.append(element("h2", "Pinned charts"), toolbar);
+  showCsvReportDraft(section);
   try {
     const charts = readReportCharts();
     if (!charts.length) section.append(element("p", "Pin a chart in Analytics to see it here."));
@@ -1591,6 +1608,7 @@ function renderReportCharts(container) {
         const table = element("div", undefined, "table-wrap");
         table.append(dataTable(chart.result));
         card.append(element("h3", chart.title), table);
+        showComparisonChart(chart, card);
       } else showAnalyticsChart(chart, card, status);
       const controls = element("div", undefined, "report-controls");
       function changeReport(change) {
@@ -1913,7 +1931,7 @@ try {
   if (localStorage.getItem("querypilot.planner") === "ollama") mode.value = "ollama";
 } catch {}
 mode.addEventListener("change", () => {
-  try { localStorage.setItem("querypilot.planner", mode.value === "ollama" ? "ollama" : "offline"); }
+  try { localStorage.setItem("querypilot.planner", ["ollama","gemini"].includes(mode.value) ? mode.value : "offline"); }
   catch { notify("The planner preference applies to this session only."); }
 });
 
@@ -2670,7 +2688,10 @@ function renderCanvas(content) {
         item === entry ? {...entry,wide:!entry.wide} : item)),"download-button"));
     const status = element("p",undefined,"analytics-status");
     card.append(tools);
-    if (chart.type === "finding") card.append(element("h3",chart.title),dataTable(chart.result));
+    if (chart.type === "finding") {
+      if (chart.comparison) showComparisonChart(chart,card);
+      else card.append(element("h3",chart.title),dataTable(chart.result));
+    }
     else showAnalyticsChart(chart,card,status);
     card.append(status);
     grid.append(card);
@@ -2788,7 +2809,7 @@ function renderExtraChart(chart, output, status) {
   return true;
 }
 
-function renderScenarios(content) {
+function renderScenarios(content, scenario = [500,1000,10,-5]) {
   const form = element("form",undefined,"scenario-lab");
   const output = element("output");
   const inputs = [["Unit price",500],["Units sold",1000],["Price change (%)",10],["Volume change (%)",-5]].map(([name,value],i) => {
@@ -2798,7 +2819,7 @@ function renderScenarios(content) {
     input.step = "any";
     input.min = i < 2 ? "0" : "-100";
     input.max = "1000000000";
-    input.value = value;
+    input.value = scenario[i];
     input.required = true;
     label.append(input);
     form.append(label);
@@ -2820,8 +2841,9 @@ function renderScenarios(content) {
   update();
 }
 
-function renderWorkflows(content) {
+function renderWorkflows(content, executeSaved = false) {
   content.replaceChildren();
+  mountCsvReportCommand(content);
   if (!dataset) {
     content.append(button("Open Data to connect a dataset", () => goTo("data"),"primary-button"));
     return;
@@ -2877,8 +2899,7 @@ function renderWorkflows(content) {
     outcome.textContent = "Workflow saved to this project.";
   },"download-button"));
   content.append(form,outcome);
-  form.onsubmit = async event => {
-    event.preventDefault();
+  const executeWorkflow = async () => {
     if (busy || dataset?.id !== source.id) return;
     const metric = definition();
     const title = measure.selectedOptions[0]?.text || "Count rows";
@@ -2929,6 +2950,8 @@ function renderWorkflows(content) {
       for (const input of [table,group,measure]) input.disabled = false;
     }
   };
+  form.onsubmit = event => { event.preventDefault(); executeWorkflow(); };
+  if (executeSaved) executeWorkflow();
 }
 
 function renderWorkflowOutliers(container,source,metric,result) {
@@ -2989,3 +3012,972 @@ get("sql-editor-form").onsubmit = async event => {
     setBusy(false);
   }
 };
+
+function showCsvReportDraft(container) {
+  const key = projectKey("querypilot.csvReportDraft.v1");
+  const draft = JSON.parse(localStorage.getItem(key) || "null");
+  if (!draft) return;
+  const panel = element("details", undefined, "csv-report-draft");
+  const status = element("p",undefined,"analytics-status");
+  const table = element("div",undefined,"table-wrap");
+  table.append(dataTable(draft.result));
+  panel.append(element("summary","CSV report draft · " + draft.title),
+    element("p",draft.source),element("p",draft.note),table,
+    button("Pin draft to Reports", () => {
+      pinAnalyticsChart(draft,status);
+      if (status.textContent === "Chart snapshot pinned to Reports.") {
+        localStorage.removeItem(key);
+        renderReportCharts(container.parentElement);
+        container.remove();
+      }
+    },"download-button"), status);
+  showComparisonChart(draft, panel);
+  container.append(panel);
+}
+
+function mountCsvReportCommand(container) {
+  const form = element("form",undefined,"workflow-form csv-command");
+  const fields = element("div",undefined,"workflow-fields");
+  const current = element("input");
+  const baseline = element("input");
+  for (const input of [current,baseline]) {
+    input.type = "file";
+    input.accept = ".csv";
+  }
+  current.required = true;
+  const question = element("input");
+  question.required = true;
+  question.maxLength = 600;
+  question.placeholder = "Count rows in report_data";
+  const planner = element("select");
+  planner.append(new Option("Offline","offline"),new Option("Ollama (local)","ollama"));
+  const geminiChoice = new Option("Gemini","gemini");
+  geminiChoice.disabled = true;
+  planner.append(geminiChoice);
+  fetch("/api/commands").then(json).then(info => {
+    geminiChoice.disabled = !info.gemini;
+    if (info.gemini && mode.value === "gemini") planner.value = "gemini";
+  }).catch(() => {});
+  for (const [name,control] of [["Current CSV",current],["Earlier CSV (optional)",baseline],
+    ["Analysis question",question],["Planner",planner]]) {
+    const label = element("label",name);
+    label.append(control);
+    fields.append(label);
+  }
+  const submit = element("button","Create report draft","primary-button");
+  const result = element("div",undefined,"workflow-output");
+  result.setAttribute("aria-live","polite");
+  form.append(element("h2","CSV to report"),element("p","Analyze temporary copies and save a draft in Reports. Your active dataset stays as it is."),
+    fields,submit,result);
+  container.append(form);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy) return;
+    const input = current.files[0], earlier = baseline.files[0];
+    if (input.size + (earlier?.size || 0) > 12 * 1024 * 1024) {
+      result.textContent = "The CSV files must total 12 MB or less.";
+      return;
+    }
+    const key = projectKey("querypilot.csvReportDraft.v1");
+    if (localStorage.getItem(key) && !confirm("Replace the unsaved CSV report draft?")) return;
+    const selectedPlanner = planner.value;
+    const prompt = question.value.trim();
+    const encode = async file => ({name:file.name,data:base64(new Uint8Array(await file.arrayBuffer()))});
+    setBusy(true);
+    submit.disabled = true;
+    result.textContent = "Staging and analyzing CSV data…";
+    try {
+      const payload = {command:"csv_to_report",question:prompt,planner:selectedPlanner,current:await encode(input)};
+      if (earlier) payload.baseline = await encode(earlier);
+      const response = await json(await post("/api/commands",payload));
+      result.replaceChildren(element("p",response.detail));
+      for (const warning of response.warnings) result.append(element("p",warning,"replacement-warning"));
+      const trace = element("details");
+      trace.append(element("summary","Command steps"));
+      for (const step of response.trace) trace.append(element("p",step.stage + " · " + step.detail));
+      result.append(trace);
+      if (!response.draft) {
+        for (const option of response.options) result.append(button(option, () => {
+          question.value = option;
+          question.focus();
+        },"download-button"));
+        return;
+      }
+      const draft = response.draft;
+      if (response.baseline) {
+        try {
+          const rows = comparePeriods(response.baseline.result,draft.result);
+          draft.note = "Compared " + response.baseline.source + " with " + draft.source + " using the same SQL.";
+          draft.result = {columns:["Group or metric","Earlier","Current","Change","Change (%)","Status"],rows};
+        } catch (error) { throw new Error("Could not compare these results. " + error.message); }
+      }
+      localStorage.setItem(key,JSON.stringify(draft));
+      result.append(button("Open draft in Reports", () => goTo("reports"),"download-button"));
+    } catch (error) {
+      result.append(element("p",error.message,"replacement-warning"));
+    } finally {
+      submit.disabled = false;
+      setBusy(false);
+    }
+  };
+}
+
+function showComparisonChart(report, container) {
+  if (report.comparison !== true) return;
+  const rows = report.result.rows.map(row => [row[0], row[3]])
+    .filter(([,delta]) => Number.isFinite(delta) && delta !== 0);
+  if (!rows.length) return;
+  const status = element("p", undefined, "analytics-status");
+  renderAnalytics({columns:["Group","Change"],rows}, "Largest changes", container, status);
+  container.append(status);
+}
+
+async function runAgentCommand(payload, signal, onProgress) {
+  const response = await fetch("/api/commands", {method:"POST", signal,
+    headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)});
+  if (!payload.stream || !response.ok) return json(response);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  try {
+    for (;;) {
+      const {done,value} = await reader.read();
+      if (done) break;
+      buffer += value;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line) continue;
+        const event = JSON.parse(line);
+        if (event.kind === "progress") onProgress(event);
+        if (event.kind === "error") throw new Error(event.detail);
+        if (event.kind === "result") return event.result;
+      }
+    }
+    throw new Error("The comparison ended before reporting a result.");
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function mountAgentPanel(container) {
+  mountWorkspaceAgent(container);
+  mountAgentHistory(container);
+  const form = element("form",undefined,"workflow-form agent-panel");
+  const inputs = element("div",undefined,"workflow-fields");
+  const earlier = element("input"), current = element("input");
+  for (const picker of [earlier,current]) {
+    picker.type = "file";
+    picker.accept = ".csv";
+  }
+  const question = element("textarea");
+  question.rows = 2;
+  question.maxLength = 600;
+  question.placeholder = "Compare total revenue by region";
+  question.required = true;
+  const planner = element("select");
+  planner.append(new Option("Offline","offline"),new Option("Ollama (local)","ollama"));
+  const gemini = new Option("Gemini (free project)","gemini");
+  gemini.disabled = true;
+  planner.append(gemini);
+  fetch("/api/commands").then(json).then(info => {
+    gemini.disabled = !info.gemini;
+    if (!running && (mode.value === "ollama" || (mode.value === "gemini" && info.gemini))) planner.value = mode.value;
+  }).catch(() => {});
+  for (const [label,control] of [["Earlier CSV",earlier],["Current CSV",current],
+    ["Question",question],["Planner",planner]]) {
+    const field = element("label",label);
+    field.append(control);
+    inputs.append(field);
+  }
+  const status = element("p",undefined,"analytics-status");
+  status.setAttribute("role","status");
+  const activity = element("ol",undefined,"workflow-steps");
+  activity.setAttribute("aria-label","Comparison progress");
+  const review = element("section",undefined,"agent-review");
+  review.hidden = true;
+  const results = element("section",undefined,"workflow-output");
+  const prepare = element("button","Prepare plan","primary-button");
+  const cancel = button("Cancel", () => {
+    controller?.abort();
+    pending = null;
+    review.hidden = true;
+    status.textContent = "Cancelled. No report draft was saved.";
+    cancel.hidden = true;
+  },"download-button");
+  cancel.hidden = true;
+  const demo = button("Use demo CSVs", () => {
+    earlier.value = "";
+    current.value = "";
+    demoFiles = [
+      new File(["region,revenue\nNorth,1400\nSouth,950\nEast,1200\nWest,780\n"],"retail-last-week.csv",{type:"text/csv"}),
+      new File(["region,revenue\nNorth,1720\nSouth,830\nEast,1210\nWest,1090\n"],"retail-this-week.csv",{type:"text/csv"}),
+    ];
+    recipePicker.value = "";
+    question.readOnly = false;
+    question.value = "Compare total revenue by region";
+    invalidate();
+    status.textContent = "Demo selected · retail-last-week.csv and retail-this-week.csv.";
+  },"download-button");
+  const recipeKey = projectKey("querypilot.comparisonRecipes.v1");
+  const recipes = () => JSON.parse(localStorage.getItem(recipeKey) || "[]");
+  const recipePicker = element("select");
+  function listRecipes() {
+    recipePicker.replaceChildren(new Option("New comparison",""),...recipes().map(item => new Option(item.name,item.id)));
+  }
+  listRecipes();
+  const recipeLabel = element("label","Comparison recipe");
+  recipeLabel.append(recipePicker);
+  inputs.prepend(recipeLabel);
+  recipePicker.addEventListener("change", () => {
+    const choice = recipes().find(item => item.id === recipePicker.value);
+    question.readOnly = Boolean(choice);
+    if (choice) question.value = choice.question;
+  });
+  let demoFiles, pending, controller, running = false;
+  function invalidate() {
+    pending = null;
+    review.hidden = true;
+    cancel.hidden = !running;
+    activity.replaceChildren();
+    results.replaceChildren();
+    status.textContent = "";
+  }
+  inputs.addEventListener("input", event => {
+    if (event.target === earlier || event.target === current) demoFiles = null;
+    invalidate();
+    if (demoFiles) status.textContent = "Demo CSVs selected. Choose your own files to replace the demo inputs.";
+  });
+  const track = (title, detail, state) => {
+    const node = element("li");
+    node.dataset.state = state;
+    node.append(element("strong",title),element("small",detail));
+    activity.append(node);
+    return node;
+  };
+  function begin() {
+    running = true;
+    controller = new AbortController();
+    for (const control of [earlier,current,question,planner,recipePicker,demo,prepare]) control.disabled = true;
+    cancel.hidden = false;
+    setBusy(true);
+    return controller.signal;
+  }
+  function finish() {
+    for (const control of [earlier,current,question,planner,recipePicker,demo,prepare]) control.disabled = false;
+    cancel.hidden = !pending;
+    running = false;
+    controller = null;
+    setBusy(false);
+  }
+  function failure(error, step) {
+    if (step) step.dataset.state = "failed";
+    status.textContent = error.name === "AbortError" ? "Cancelled. No report draft was saved." : error.message;
+  }
+  async function executeReviewed() {
+    if (busy || !pending) return;
+    const draftKey = projectKey("querypilot.csvReportDraft.v1");
+    const publishing = pending.destination.checked;
+    const previousDraft = localStorage.getItem(draftKey);
+    if (!publishing && previousDraft !== pending.previousDraft) {
+      status.textContent = "The draft changed after review. Prepare a new plan.";
+      return;
+    }
+    if (publishing && readReportCharts().length >= 8) {
+      status.textContent = "Reports is full. Remove an item or save as a draft.";
+      return;
+    }
+    const {files,plan} = pending;
+    let action;
+    try {
+      action = recordAgentAction("CSV comparison", plan.planner, comparisonChanges(plan, publishing, previousDraft));
+    } catch {
+      status.textContent = "Local activity storage is unavailable. No action was run.";
+      return;
+    }
+    pending = null;
+    review.hidden = true;
+    let step;
+    const signal = begin();
+    status.textContent = "Running the approved comparison.";
+    try {
+      const result = await runAgentCommand({command:"run_csv_comparison", plan_id:plan.plan_id,
+        stream:true,...files}, signal, event => {
+        if (step) step.dataset.state = "done";
+        const titles = {stage:"Stage files",validate:"Validate calculation",execute:"Run comparison",prepare:"Prepare draft"};
+        step = track(titles[event.stage] || event.stage,event.detail,"running");
+      });
+      if (signal.aborted) throw new DOMException("Cancelled","AbortError");
+      const rows = comparePeriods(result.baseline,result.current);
+      const draft = {type:"finding", comparison:true, title:result.question.slice(0,140),
+        source:result.sources.join(" → "), sql:result.sql,
+        note:"The same calculation was run on both CSVs. Added and removed groups have no numeric change.",
+        result:{columns:["Group or metric","Earlier","Current","Change","Change (%)","Status"],rows}};
+      if (publishing) {
+        const charts = readReportCharts();
+        if (charts.length >= 8) throw new Error("Reports filled up during the run. No item was replaced.");
+        appendAgentChart(action,draft);
+      } else {
+        if (localStorage.getItem(draftKey) !== previousDraft) {
+          throw new Error("The report draft changed during the run. Review a new plan before replacing it.");
+        }
+        const after = JSON.stringify(draft);
+        commitAgentPatch(action,{kind:"draft",before:previousDraft,after},after);
+      }
+      if (step) step.dataset.state = "done";
+      status.textContent = publishing ? "Chart added to Canvas and Reports." :
+        "Draft saved. Your active dataset and source CSVs are unchanged.";
+      const table = element("div",undefined,"table-wrap");
+      table.append(dataTable(draft.result));
+      results.replaceChildren(button(publishing ? "Open Canvas" : "Open draft in Reports",
+        () => goTo(publishing ? "canvas" : "reports"),"primary-button"),table);
+      if (publishing) results.prepend(button("Open Reports", () => goTo("reports"),"download-button"));
+      results.prepend(button("Save as recipe", () => {
+        const name = prompt("Name this comparison recipe",plan.question.slice(0,70))?.trim().slice(0,70);
+        if (!name) return;
+        try {
+          const existing = recipes();
+          const previous = existing.find(item => item.name.toLowerCase() === name.toLowerCase());
+          if (previous && !confirm("Replace the recipe “" + previous.name + "”?")) return;
+          if (!previous && existing.length >= 20) throw new Error("This project already holds 20 comparison recipes.");
+          localStorage.setItem(recipeKey,JSON.stringify([...existing.filter(item => item !== previous),
+            {id:previous?.id || crypto.randomUUID(),name,question:plan.question,metric:plan.metric,
+              publish:publishing,planner:plan.planner === "recipe" ? plan.originalPlanner : plan.planner}]));
+          listRecipes();
+          status.textContent = "Recipe saved. Select it to reuse this calculation with new CSVs.";
+        } catch (error) { status.textContent = error.message; }
+      },"download-button"));
+      showComparisonChart(draft,results);
+      for (const warning of result.warnings) results.append(element("p",warning,"replacement-warning"));
+    } catch (error) {
+      try { updateAgentAction(action,error.name === "AbortError" ? "Cancelled" : "Failed",error.message); } catch {}
+      failure(error,step);
+    } finally { finish(); }
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy) return;
+    invalidate();
+    const [first,second] = demoFiles || [earlier.files[0],current.files[0]];
+    if (!first || !second) {
+      status.textContent = "Choose an earlier and current CSV, or use the demo CSVs.";
+      return;
+    }
+    if (first.size + second.size > 12 * 1024 * 1024) {
+      status.textContent = "The two CSVs must total 12 MB or less.";
+      return;
+    }
+    const signal = begin();
+    const selectedRecipe = recipes().find(item => item.id === recipePicker.value);
+    const selected = planner.value;
+    const prompt = question.value.trim();
+    const step = track("Prepare plan","Checking the shared CSV fields and selecting a calculation.","running");
+    const encode = async file => ({name:file.name,data:base64(new Uint8Array(await file.arrayBuffer()))});
+    try {
+      const files = {baseline:await encode(first),current:await encode(second)};
+      const plan = await runAgentCommand({command:"plan_csv_comparison",
+        question:prompt,planner:selected,...files,
+        ...(selectedRecipe ? {recipe:selectedRecipe.metric} : {})},signal);
+      if (signal.aborted) return;
+      step.dataset.state = "done";
+      if (plan.status !== "review") {
+        status.textContent = plan.detail;
+        if (plan.columns.length) {
+          results.append(element("p","Shared fields · " + plan.columns.map(column => column.name).join(", ")));
+        }
+        return;
+      }
+      const destination = element("input");
+      destination.type = "checkbox";
+      destination.checked = selectedRecipe?.publish ?? /\b(canvas|reports|dashboard|publish|pin)\b/i.test(prompt);
+      if (selectedRecipe) plan.originalPlanner = selectedRecipe.planner;
+      const destinationLabel = element("label");
+      destinationLabel.append(destination," Add a new chart to Canvas and Reports. Leave unchecked to save a draft.");
+      const previousDraft = localStorage.getItem(projectKey("querypilot.csvReportDraft.v1"));
+      pending = {files,plan,destination,previousDraft};
+      const changes = element("div");
+      const refreshChanges = () => changes.replaceChildren(
+        agentChangeList(comparisonChanges(plan,destination.checked,previousDraft)));
+      destination.addEventListener("change",refreshChanges);
+      refreshChanges();
+      const calculation = plan.metric.operation === "count" ? "Count rows" :
+        (plan.metric.operation === "sum" ? "Sum " : "Average ") + plan.metric.measure;
+      const grouping = plan.metric.group ? " by " + plan.metric.group : "";
+      review.replaceChildren(element("h2","Review plan"),element("p",calculation + grouping),
+        element("p",plan.files.join(" → ")),
+        element("p","Run this calculation on both CSVs and chart the largest changes."),
+        destinationLabel,changes,
+        button("Approve and run",executeReviewed,"primary-button"));
+      review.hidden = false;
+      status.textContent = (plan.detail ? plan.detail + " " : "") +
+        "Plan prepared with " + (plan.planner === "offline" ? "Offline rules" : plan.planner === "gemini" ? "Gemini" : plan.planner === "recipe" ? "the saved recipe" : "Ollama") + ".";
+    } catch (error) {
+      failure(error,step);
+    } finally { finish(); }
+  };
+  form.append(element("h2","Compare two CSVs"),inputs,demo,prepare,cancel,status,activity,review);
+  container.append(form,results);
+}
+
+function prepareWorkspaceAction(plan, provider) {
+  const args = plan.args;
+  const target = typeof args.target === "string" ? args.target.trim() : "";
+  const requireData = () => {
+    if (!dataset) throw new Error("Connect a dataset first.");
+  };
+  const tableNamed = name => {
+    requireData();
+    const table = dataset.tables.find(item => item.name === name);
+    if (!table) throw new Error("The named table is unavailable.");
+    return table;
+  };
+  const exactlyOne = (items, name) => {
+    const matches = items.filter(item => item.name === name);
+    if (matches.length !== 1) throw new Error("Choose a name that uniquely identifies an item.");
+    return matches[0];
+  };
+  switch (plan.action) {
+    case "open_project": {
+      const project = exactlyOne(projects,target);
+      return ["Open “" + project.name + "”. This may switch the active dataset.", () => enterProject(project)];
+    }
+    case "create_project":
+      if (!target || target.length > 70 || projects.some(item => item.name.toLowerCase() === target.toLowerCase())) {
+        throw new Error("Choose a new project name of up to 70 characters.");
+      }
+      return ["Create and open an empty project named “" + target + "”. Existing projects stay in place.",
+        () => enterProject({id:crypto.randomUUID(),name:target,sourceId:null})];
+    case "profile_table":
+      tableNamed(target);
+      return ["Profile “" + target + "” for missing and repeated values.", () => {
+        goTo("data");
+        return inspectTable(target,"health");
+      }];
+    case "run_query":
+      requireData();
+      if (!target) throw new Error("The plan does not include a data question.");
+      return ["Run this read-only question: " + target, () => {
+        goTo("querypilot");
+        return ask(target,false,null,null,null,null,provider);
+      }];
+    case "run_saved_question": {
+      requireData();
+      const saved = exactlyOne(savedQuestions,target);
+      return ["Run saved question “" + target + "” against the active dataset.", () => {
+        goTo("querypilot");
+        selectSaved(saved);
+        return ask(saved.question,false,saved);
+      }];
+    }
+    case "run_saved_workflow": {
+      requireData();
+      const recipe = JSON.parse(localStorage.getItem(projectKey("querypilot.workflow.v1")) || "null");
+      if (!recipe) throw new Error("Save an analyst workflow in Workflows first.");
+      const source = tableNamed(recipe.table);
+      if (!["count","sum"].includes(recipe.operation) || [recipe.group,recipe.measure].some(
+        name => name && !source.columns.some(column => column.name === name))) {
+        throw new Error("The saved workflow no longer matches the active dataset.");
+      }
+      return ["Run the saved analyst workflow on “" + recipe.table + "” without saving over it.", () => {
+        window.history.replaceState(null,"","#workflows");
+        showService();
+        return renderWorkflows(get("service-content"),true);
+      }];
+    }
+    case "simulate_revenue": {
+      const values = [args.price,args.units,args.price_change,args.volume_change];
+      if (values.some((value,i) => !Number.isFinite(value) || value < (i < 2 ? 0 : -100) || value > 1e9)) {
+        throw new Error("Supply valid starting price, unit count, and both percentage changes.");
+      }
+      return ["Simulate " + values[0] + " per unit × " + values[1] + " units with price change " +
+        values[2] + "% and volume change " + values[3] + "%.", () => {
+        window.history.replaceState(null,"","#scenarios");
+        showService();
+        renderScenarios(get("service-content"),values);
+      }];
+    }
+    case "create_chart": {
+      const table = tableNamed(target);
+      const {operation,measure,group,chart,destination} = args;
+      if (!["count","sum","average"].includes(operation) ||
+          !table.columns.some(col => col.name === group) ||
+          (operation !== "count" && !table.columns.some(col => col.name === measure && /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(col.type))) ||
+          !["bar","line"].includes(chart) || !["preview","publish"].includes(destination)) {
+        throw new Error("Choose a valid grouping, numeric measure, chart type, and destination.");
+      }
+      const title = (operation === "count" ? "Count rows" : operation + " " + measure) + " by " + group;
+      const publish = destination === "publish";
+      return ["Build " + title + " from “" + table.name + "” as a " + chart +
+        (publish ? " chart and add a new item to Canvas and Reports." : " chart preview."), async action => {
+        if (publish && readReportCharts().length >= 8) throw new Error("Reports is full. No existing chart was changed.");
+        setBusy(true);
+        try {
+          const metric = {table:table.name,operation,measure:operation === "count" ? "" : measure,group};
+          const result = (await fetchRun({question:title, mode:"offline",metric})).at(-1);
+          if (result.status !== "completed") throw new Error(result.detail);
+          const item = {type:chart,title,source:dataset.name,result:result.result,sql:result.sql,metric};
+          goTo("analytics");
+          const panel = get("analytics-result");
+          const status = get("analytics-status");
+          if (!showAnalyticsChart(item,panel,status)) throw new Error(status.textContent || "The results cannot be charted.");
+          if (publish) {
+            appendAgentChart(action,item);
+            status.textContent = "Chart added to Canvas and Reports.";
+          }
+        } finally { setBusy(false); }
+      }];
+    }
+    default:
+      throw new Error("That workspace action is unavailable.");
+  }
+}
+
+function mountWorkspaceAgent(container) {
+  const form = element("form",undefined,"workflow-form agent-panel");
+  const fields = element("div",undefined,"workflow-fields");
+  const prompt = element("textarea");
+  prompt.required = true;
+  prompt.maxLength = 600;
+  prompt.rows = 2;
+  prompt.placeholder = "Profile sales, run my saved workflow, or chart revenue by region";
+  const provider = element("select");
+  provider.append(new Option("Ollama (local)","ollama"));
+  const gemini = new Option("Gemini (free project)","gemini");
+  gemini.disabled = true;
+  provider.append(gemini);
+  fetch("/api/commands").then(json).then(info => {
+    gemini.disabled = !info.gemini;
+    if (info.gemini && mode.value === "gemini" && !provider.disabled) provider.value = "gemini";
+  }).catch(() => {});
+  for (const [name,control] of [["Workspace request",prompt],["Workspace planner",provider]]) {
+    const label = element("label",name);
+    label.append(control);
+    fields.append(label);
+  }
+  const review = element("section",undefined,"agent-review");
+  const status = element("p",undefined,"analytics-status");
+  status.setAttribute("role","status");
+  review.hidden = true;
+  const submit = element("button","Prepare workspace action","primary-button");
+  fields.oninput = () => { review.hidden = true; status.textContent = ""; };
+  form.append(element("h2","Workspace actions"), fields, submit, status, review);
+  container.append(form);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy) return;
+    const planner = provider.value;
+    const project = currentProject.id;
+    const source = dataset?.id || null;
+    const snapshot = () => JSON.stringify([projects.map(item => [item.id,item.name]), savedQuestions,
+      localStorage.getItem(projectKey("querypilot.workflow.v1"))]);
+    const before = snapshot();
+    review.hidden = true;
+    setBusy(true);
+    prompt.disabled = provider.disabled = submit.disabled = true;
+    status.textContent = "Preparing a workspace action…";
+    try {
+      const plan = await json(await post("/api/commands",{command:"plan_workspace_action",planner,
+        question:prompt.value.trim(),dataset:source,projects:projects.slice(0,30).map(item => item.name),
+        library:savedQuestions.slice(0,30).map(item => item.name),
+        saved_workflow:Boolean(localStorage.getItem(projectKey("querypilot.workflow.v1")))}));
+      if (plan.status !== "review") { status.textContent = plan.detail; return; }
+      const [description,execute] = prepareWorkspaceAction(plan,planner);
+      const changes = workspaceChanges(plan,description);
+      const approve = button("Approve workspace action",async () => {
+        if (busy) return;
+        if (project !== currentProject.id || source !== (dataset?.id || null) || before !== snapshot()) {
+          review.hidden = true;
+          status.textContent = "Workspace changed. Prepare a new action.";
+          return;
+        }
+        approve.disabled = true;
+        let action;
+        try {
+          action = recordAgentAction(plan.section,planner,changes);
+          await execute(action);
+          if (!action.patch) updateAgentAction(action,"Dispatched","Open the destination to see the outcome.");
+          status.textContent = "Approved action dispatched.";
+        } catch (error) {
+          if (action) updateAgentAction(action,"Failed",error.message);
+          status.textContent = error.message;
+        }
+      },"primary-button");
+      review.replaceChildren(element("h3","Review · " + plan.section),agentChangeList(changes),approve,
+        button("Cancel",() => { review.hidden = true; status.textContent = "No action was run."; },"download-button"));
+      review.hidden = false;
+      status.textContent = "Waiting for your approval.";
+    } catch (error) { status.textContent = error.message; }
+    finally {
+      setBusy(false);
+      prompt.disabled = provider.disabled = submit.disabled = false;
+    }
+  };
+}
+
+function agentChangeList(items) {
+  const list = element("ul",undefined,"agent-change-list");
+  for (const item of items) list.append(element("li",item));
+  return list;
+}
+
+function comparisonChanges(plan,publish,previousDraft) {
+  const title = plan.question.slice(0,140);
+  const previous = previousDraft ? JSON.parse(previousDraft).title : null;
+  return [
+    "Read temporary copies of " + plan.files.join(" and ") + ".",
+    publish ? "Add “" + title + "” to Canvas and Reports. Existing items stay in place."
+      : previous ? "Replace the draft “" + previous + "” with “" + title + "”."
+        : "Save a new CSV report draft named “" + title + "”.",
+    "The source files and active dataset stay unchanged.",
+    "Undo is available until the new item is edited or removed."
+  ];
+}
+
+function workspaceChanges(plan,description) {
+  const changes = [description];
+  if (plan.action === "create_chart" && plan.args.destination === "publish") {
+    changes.push("Adds one item to the shared Canvas and Reports collection. Undo removes that item if it is still unchanged.");
+  } else if (["open_project","create_project"].includes(plan.action)) {
+    changes.push("Opening a project may switch the active dataset. Project actions have no automatic undo.");
+  } else {
+    changes.push("Displays local results. No file, saved question, workflow or dataset will be overwritten.");
+  }
+  return changes;
+}
+
+function readAgentHistory() {
+  return JSON.parse(localStorage.getItem(projectKey("querypilot.agentHistory.v1")) || "[]");
+}
+
+function writeAgentHistory(action) {
+  const items = readAgentHistory().filter(item => item.id !== action.id);
+  localStorage.setItem(projectKey("querypilot.agentHistory.v1"),
+    JSON.stringify([action,...items].sort((a,b) => b.time - a.time).slice(0,12)));
+  get("agent-activity")?.refreshHistory();
+}
+
+function recordAgentAction(section,planner,changes) {
+  const action = {id:crypto.randomUUID(),time:Date.now(),section,planner,changes,state:"Approved"};
+  writeAgentHistory(action);
+  return action;
+}
+
+function updateAgentAction(action,state,detail) {
+  action.state = state;
+  action.detail = detail?.slice(0,400);
+  writeAgentHistory(action);
+}
+
+function agentPatchKey(patch) {
+  return patch.kind === "draft" ? projectKey("querypilot.csvReportDraft.v1") : chartStorageKey;
+}
+
+function commitAgentPatch(action,patch,value) {
+  // Persist recovery information before the actual write. Reload can identify an applied patch.
+  action.patch = patch;
+  updateAgentAction(action,"Applying");
+  const key = agentPatchKey(patch);
+  try { localStorage.setItem(key,value); }
+  catch (error) {
+    delete action.patch;
+    throw error;
+  }
+  try { updateAgentAction(action,"Applied"); }
+  catch { /* The saved Applying record can be reconciled against the destination. */ }
+}
+
+function appendAgentChart(action,draft) {
+  const charts = readReportCharts();
+  if (charts.length >= 8) throw new Error("Reports is full. No existing item was changed.");
+  const chart = {...draft,id:crypto.randomUUID(),created:new Date().toISOString()};
+  commitAgentPatch(action,{kind:"append-chart",id:chart.id,after:JSON.stringify(chart)},
+    JSON.stringify([...charts,chart]));
+}
+
+function mountAgentHistory(container) {
+  const historyPanel = element("details",undefined,"agent-review");
+  historyPanel.id = "agent-activity";
+  const list = element("div");
+  historyPanel.append(element("summary","Agent activity and recovery"),list);
+  historyPanel.refreshHistory = () => {
+    list.replaceChildren();
+    let items;
+    try { items = readAgentHistory(); }
+    catch { list.textContent = "Local activity history could not be read."; return; }
+    if (!items.length) list.append(element("p","No approved actions in this project yet."));
+    for (const action of items) {
+      const entry = element("article",undefined,"agent-activity-entry");
+      const state = action.state === "Applying" ?
+        (action.patch && agentPatchApplied(action.patch,localStorage.getItem(agentPatchKey(action.patch))) ?
+          "Applied · recovered from interrupted activity update" : "Interrupted · no unchanged result found") : action.state;
+      entry.append(element("h3",action.section + " · " + state),element("p",
+        new Date(action.time).toLocaleString() + " · " + action.planner),agentChangeList(action.changes));
+      if (action.detail) entry.append(element("p",action.detail));
+      if (action.patch && ["Applied","Applying"].includes(action.state)) {
+        const status = element("p");
+        status.setAttribute("role","status");
+        const undo = button("Review undo", () => {
+          if (busy) return;
+          const target = action.patch.kind === "draft" ?
+            (action.patch.before ? "Restore the previous draft." : "Remove the newly saved draft.") :
+            "Remove only the chart added by this action from Canvas and Reports.";
+          if (!confirm(target)) return;
+          try {
+            const key = agentPatchKey(action.patch);
+            const value = undoAgentPatch(action.patch,localStorage.getItem(key));
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key,value);
+            delete action.patch;
+            updateAgentAction(action,"Undone");
+          } catch (error) { status.textContent = error.message; }
+        },"download-button");
+        entry.append(undo,status);
+      }
+      list.append(entry);
+    }
+  };
+  historyPanel.refreshHistory();
+  container.append(historyPanel);
+}
+
+get("developer-shortcut").addEventListener("click", () => get("preferences-dialog").close());
+
+async function mountDeveloperMode(container) {
+  const panel = element("section",undefined,"workflow-form");
+  const status = element("p","Checking Developer Mode…","analytics-status");
+  status.setAttribute("role","status");
+  panel.append(status);
+  container.append(panel);
+  try {
+    const info = await json(await fetch("/api/commands"));
+    if (!info.developer_files?.length) {
+      status.textContent = "Developer Mode is off. Set QUERYPILOT_DEV_ROOT to your local QueryPilot checkout and restart the app from that environment.";
+      return;
+    }
+    const fields = element("div",undefined,"workflow-fields");
+    const file = element("select");
+    file.replaceChildren(...info.developer_files.map(name => new Option(name)));
+    const planner = element("select");
+    planner.append(new Option("Ollama (local)","ollama"));
+    if (info.gemini) planner.append(new Option("Gemini (free project)","gemini"));
+    const start = element("input"), end = element("input");
+    for (const input of [start,end]) { input.type = "number"; input.min = 1; input.value = 1; }
+    const task = element("textarea");
+    task.maxLength = 600;
+    task.rows = 3;
+    const share = element("input");
+    share.type = "checkbox";
+    const shareLabel = element("label");
+    shareLabel.append(share," Allow Gemini to receive the selected code, filename and edit request.");
+    shareLabel.hidden = true;
+    planner.onchange = () => {
+      share.checked = false;
+      shareLabel.hidden = planner.value !== "gemini";
+      review.replaceChildren();
+    };
+    const preview = element("pre",undefined,"developer-code");
+    const review = element("section",undefined,"agent-review");
+    const command = async (name,extra = {}) => json(await post("/api/commands",{command:name,file:file.value,...extra}));
+    let source;
+    async function process(job) {
+      if (busy) return;
+      setBusy(true);
+      const controls = [file,planner,start,end,task,share,...panel.querySelectorAll("button")];
+      controls.forEach(control => { control.disabled = true; });
+      try { await job(); }
+      catch (error) { status.textContent = error.message; }
+      finally {
+        controls.forEach(control => { control.disabled = false; });
+        setBusy(false);
+      }
+    }
+    const load = () => process(async () => {
+      source = null;
+      review.replaceChildren();
+      preview.textContent = "";
+      source = await command("dev_read");
+      preview.textContent = source.source.split(/\r?\n/).map((line,index) => String(index+1).padStart(4) + "  " + line).join("\n");
+      start.value = 1;
+      end.value = Math.min(12,source.source.trimEnd().split(/\r?\n/).length);
+      status.textContent = "Source loaded locally. Select the lines you want to change.";
+    });
+    for (const [name,input] of [["Source file",file],["Code planner",planner],["First line",start],
+      ["Last line",end],["Requested edit",task]]) {
+      const label = element("label",name);
+      label.append(input);
+      fields.append(label);
+    }
+    file.onchange = load;
+    for (const input of [start,end,task]) input.addEventListener("input",() => review.replaceChildren());
+    const request = button("Preview model context", () => process(async () => {
+      review.replaceChildren();
+      if (!source) throw new Error("Load the selected source file first.");
+      const selection = {version:source.version,planner:planner.value,
+        start:start.valueAsNumber,end:end.valueAsNumber,task:task.value};
+      const context = await command("dev_context",selection);
+      status.textContent = "Context prepared locally. No model request was sent.";
+      const send = button(selection.planner === "gemini" ? "Send shown context to Gemini" : "Send shown context to local Ollama",
+        () => process(async () => {
+          status.textContent = "Waiting for a code proposal…";
+          const result = await command("dev_plan",{...selection,context_id:context.context_id,share_source:share.checked});
+          status.textContent = result.summary;
+          if (result.status !== "review") return;
+          const apply = button("Approve and edit this file",() => process(async () => {
+            const response = await command("dev_apply",{edit_id:result.edit_id,approved:true});
+            await refreshSource(response.detail);
+          }),"primary-button");
+          review.replaceChildren(element("h2",result.file + " · proposed changes"),
+            element("pre",result.diff,"developer-code"),apply,
+            button("Discard proposal",() => review.replaceChildren(),"download-button"));
+        }),"primary-button");
+      review.replaceChildren(element("h2","Model context"),
+        element("p","Estimated input: about " + context.input_tokens_estimate +
+          " tokens. Output limit: " + context.output_token_limit + " tokens."),
+        element("p",selection.planner === "gemini" ?
+          "The displayed content will be sent to Google. Remove secrets or private data first." :
+          "The displayed content will be sent to Ollama on this device."),
+        element("pre",JSON.stringify({messages:context.messages,response_schema:context.response_schema},null,2),
+          "developer-code"),send);
+    }),"primary-button");
+    async function refreshSource(message) {
+      source = await command("dev_read");
+      preview.textContent = source.source.split(/\r?\n/).map((line,index) => String(index+1).padStart(4) + "  " + line).join("\n");
+      review.replaceChildren();
+      status.textContent = message;
+    }
+    const undo = button("Review undo", () => process(async () => {
+      const restoration = await command("dev_undo_preview");
+      review.replaceChildren(element("h2",file.value + " · undo changes"),
+        element("pre",restoration.diff,"developer-code"),
+        button("Approve undo",() => process(async () => {
+          const response = await command("dev_undo",{version:restoration.version,approved:true});
+          await refreshSource(response.detail);
+        }),"primary-button"),button("Cancel",() => review.replaceChildren(),"download-button"));
+    }),"download-button");
+    const check = button("Review syntax check", () => {
+      const detail = file.value.endsWith(".py") ? "Parse Python syntax without running the file" :
+        "Run the fixed command node --check on the selected file";
+      review.replaceChildren(element("h2","Approve syntax check"),element("p",detail + " · " + file.value),
+        button("Approve check",() => process(async () => {
+          const result = await command("dev_check",{approved:true});
+          review.replaceChildren();
+          status.textContent = result.detail;
+        }),"primary-button"),button("Cancel",() => review.replaceChildren(),"download-button"));
+    },"download-button");
+    mountMultiFileDeveloper(container,info);
+    panel.prepend(element("h2","Single file"),fields,shareLabel,request,check,undo);
+    panel.append(preview,review);
+    await load();
+  } catch (error) { status.textContent = error.message; }
+}
+
+function mountMultiFileDeveloper(container,info) {
+  const panel = element("details",undefined,"workflow-form agent-review");
+  panel.append(element("summary","Multi-file edit and static preview"));
+  const picks = element("div",undefined,"developer-selections");
+  const chosen = [];
+  const review = element("section",undefined,"agent-review");
+  const status = element("p",undefined,"analytics-status");
+  status.setAttribute("role","status");
+  function addSelection() {
+    const row = element("div",undefined,"workflow-fields");
+    const file = element("select"), first = element("input"), last = element("input");
+    file.replaceChildren(...info.developer_files.map(name => new Option(name)));
+    file.selectedIndex = chosen.length % info.developer_files.length;
+    for (const input of [first,last]) { input.type = "number"; input.min = 1; }
+    first.value = 1;
+    last.value = 10;
+    const entry = {file,first,last};
+    chosen.push(entry);
+    const view = element("pre",undefined,"developer-code");
+    view.hidden = true;
+    for (const [name,control] of [["Source file",file],["First line",first],["Last line",last]]) {
+      const label = element("label",name);
+      label.append(control);
+      row.append(label);
+    }
+    file.onchange = () => { view.hidden = true; };
+    row.append(button("View source lines", () => run(async () => {
+      const data = await call("dev_read",{file:file.value});
+      view.textContent = data.source.split(/\r?\n/).map((line,index) => (index+1) + "  " + line).join("\n");
+      view.hidden = false;
+    }),"download-button"),button("Remove selection",() => {
+      chosen.splice(chosen.indexOf(entry),1);
+      row.remove();
+      view.remove();
+      review.replaceChildren();
+      add.disabled = false;
+    },"download-button"));
+    picks.append(row,view);
+  }
+  const add = button("Add source file",() => {
+    if (chosen.length >= 4) return;
+    addSelection();
+    add.disabled = chosen.length >= 4;
+    review.replaceChildren();
+  },"download-button");
+  addSelection();
+  addSelection();
+  const provider = element("select");
+  provider.append(new Option("Ollama (local)","ollama"));
+  if (info.gemini) provider.append(new Option("Gemini (free project)","gemini"));
+  const task = element("textarea");
+  task.maxLength = 600;
+  task.rows = 3;
+  const fields = element("div",undefined,"workflow-fields");
+  for (const [name,control] of [["Multi-file planner",provider],["Coordinated edit request",task]]) {
+    const label = element("label",name);
+    label.append(control);
+    fields.append(label);
+  }
+  const call = async (command,payload) => json(await post("/api/commands",{command,...payload}));
+  async function run(job) {
+    if (busy) return;
+    setBusy(true);
+    const controls = [...panel.querySelectorAll("button,select,input,textarea")].filter(control => !control.disabled);
+    controls.forEach(control => { control.disabled = true; });
+    try { await job(); }
+    catch (error) { status.textContent = error.message; }
+    finally { controls.forEach(control => { control.disabled = false; }); setBusy(false); }
+  }
+  function invalidate() { review.replaceChildren(); status.textContent = ""; }
+  picks.addEventListener("input",invalidate);
+  fields.addEventListener("input",invalidate);
+  const contextButton = button("Preview combined model context",() => run(async () => {
+    invalidate();
+    const payload = {planner:provider.value,task:task.value,files:chosen.map(entry => ({
+      file:entry.file.value,start:entry.first.valueAsNumber,end:entry.last.valueAsNumber}))};
+    const context = await call("dev_multi_context",payload);
+    status.textContent = "Context prepared locally. No request was sent to the model.";
+    const external = payload.planner === "gemini";
+    const send = button(external ? "Approve sending shown context to Gemini" : "Request diff from local Ollama",
+      () => run(async () => {
+        status.textContent = "Preparing a combined diff…";
+        const plan = await call("dev_multi_plan",{...payload,context_id:context.context_id,share_source:external});
+        status.textContent = plan.summary;
+        if (plan.status !== "review") { review.replaceChildren(); return; }
+        const frameSpace = element("div");
+        const preview = button("Open static local preview",() => run(async () => {
+          const result = await call("dev_multi_preview",{edit_id:plan.edit_id});
+          const frame = element("iframe",undefined,"developer-preview-frame");
+          frame.title = "Static preview of proposed HTML and CSS";
+          frame.setAttribute("sandbox","");
+          frame.src = result.path;
+          frameSpace.replaceChildren(element("p","HTML and CSS preview. Scripts, forms, and external assets are disabled."),frame);
+        }),"download-button");
+        const apply = button("Approve all file edits",() => run(async () => {
+          const result = await call("dev_multi_apply",{edit_id:plan.edit_id,approved:true});
+          status.textContent = result.detail;
+          review.replaceChildren(element("p","Use the single-file syntax check controls to review and approve a check for each edited file."));
+        }),"primary-button");
+        review.replaceChildren(element("h2","Combined diff"),element("p",plan.files.join(", ")),
+          element("pre",plan.diff,"developer-code"),preview,apply,
+          button("Discard proposal",invalidate,"download-button"),frameSpace);
+      }),"primary-button");
+    review.replaceChildren(element("h2","Review combined context"),
+      element("p","Estimated input: about " + context.input_tokens_estimate + " tokens. Output limit: " + context.output_token_limit + "."),
+      element("pre",JSON.stringify({messages:context.messages,response_schema:context.response_schema},null,2),"developer-code"),send);
+  }),"primary-button");
+  panel.append(element("p","Select a small range in each file. The preview displays HTML and CSS only."),picks,add,fields,contextButton,status,review);
+  container.append(panel);
+}

@@ -660,3 +660,19 @@ html[data-appearance] body :is(select,option,optgroup) {
   background-color: var(--field-bg);
   color: var(--field-fg);
 }
+
+.agent-panel textarea { width:100%; min-height:4rem; padding:9px; border:1px solid var(--field-border); border-radius:8px; resize:vertical; font:inherit; }
+.agent-panel .workflow-fields { margin-bottom:14px; }
+.agent-review { padding:16px; border:1px solid var(--line); border-radius:12px; margin-top:14px; }
+.agent-review h2 { margin-top:0; font-size:18px; }
+.agent-panel .workflow-steps:empty { display:none; }
+.csv-report-draft .analytics-card { margin-top:14px; }
+
+.agent-activity-entry { padding:12px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
+.agent-activity-entry h3 { margin:0; font-size:15px; }
+.agent-change-list { margin:10px 0; padding-inline-start:22px; }
+
+.developer-code { max-height:340px; overflow:auto; padding:12px; border:1px solid var(--line); border-radius:8px; white-space:pre; font-size:13px; }
+
+.developer-preview-frame { display:block; width:100%; min-height:500px; border:1px solid var(--line); border-radius:8px; background:white; }
+.developer-selections>.workflow-fields { margin:12px 0; }

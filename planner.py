@@ -5,7 +5,7 @@ import os
 import re
 import sqlite3
 from contextlib import closing
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -121,6 +121,10 @@ def offline(question, dataset):
     normalized = " ".join(question.casefold().strip().rstrip("?.!").split())
     tables = {table["name"].casefold(): table for table in dataset.tables}
     options = []
+    if re.fullmatch(r"(?:(?:hi|hello|hey)[, ]+)?(?:can (?:you|u) help(?: me)?|help(?: me)?|what can i ask)|hi|hello|hey", normalized):
+        return {"status": "clarification",
+                "plan": "I can help analyze your data. Try one of these questions.",
+                "options": [f"Count rows in {table['name']}" for table in dataset.tables[:5]]}
     if dataset.sample:
         if normalized in {"which region performed best", "which region is best", "best region"}:
             options = [f"Which region has the highest {metric}?" for metric in METRICS]
@@ -255,21 +259,29 @@ def read_proposal(content):
 
 def local_model(question, dataset, feedback=None):
     messages = model_messages(question, dataset, feedback, context_limit=3500)
+    schema = {
+        "type": "object",
+        "properties": {
+            "status": {"type": "string", "enum": PROPOSAL_STATUS},
+            "plan": {"type": "string"},
+            "sql": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["status", "plan", "sql", "options"],
+    }
+    try:
+        return read_proposal(ollama_json(messages, schema))
+    except (ValueError, TypeError, KeyError, IndexError) as error:
+        raise ProviderError("Ollama returned an incomplete query plan.") from error
+
+
+def ollama_json(messages, schema):
     body = json.dumps({
         "model": OLLAMA_MODEL,
         "messages": messages,
         "stream": False,
         "keep_alive": "2m",
-        "format": {
-            "type": "object",
-            "properties": {
-                "status": {"type": "string", "enum": PROPOSAL_STATUS},
-                "plan": {"type": "string"},
-                "sql": {"type": "string"},
-                "options": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": ["status", "plan", "sql", "options"],
-        },
+        "format": schema,
         "options": {"num_ctx": 2048, "num_predict": 256, "temperature": 0},
     }).encode("utf-8")
     # A direct loopback connection ignores proxy settings and redirects.
@@ -282,9 +294,52 @@ def local_model(question, dataset, feedback=None):
                 if response.status != 200:
                     raise ProviderError("Ollama could not run the model.")
                 payload = json.loads(response.read(48_000))
-        return read_proposal(payload["message"]["content"])
+        return payload["message"]["content"]
     except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError) as error:
         raise ProviderError("Ollama was unavailable, timed out, or returned an incomplete query plan.") from error
+
+
+GEMINI_MODEL = "gemini-2.5-flash-lite"
+
+
+def gemini_enabled():
+    return bool(os.getenv("GEMINI_API_KEY", "").strip()
+                and os.getenv("QUERYPILOT_GEMINI_FREE_PROJECT") == "1")
+
+
+def gemini(question, dataset):
+    try:
+        return read_proposal(gemini_json(model_messages(question, dataset)))
+    except (ValueError, TypeError, KeyError, IndexError) as error:
+        raise ProviderError("Gemini returned an incomplete query plan.") from error
+
+
+def gemini_json(messages, schema=None):
+    if not gemini_enabled():
+        raise ProviderError("Gemini needs a key from a project with billing disabled.")
+    instruction, context = messages
+    generation = {"responseMimeType": "application/json", "maxOutputTokens": 1600, "temperature": 0}
+    if schema is not None:
+        generation["responseJsonSchema"] = schema
+    body = json.dumps({
+        "systemInstruction": {"parts": [{"text": instruction["content"]}]},
+        "contents": [{"parts": [{"text": context["content"]}]}],
+        "generationConfig": generation,
+    }).encode("utf-8")
+    try:
+        # Keep the credential on Google's API host. No redirects or provider switching.
+        with closing(HTTPSConnection("generativelanguage.googleapis.com", timeout=12)) as connection:
+            connection.request("POST", f"/v1beta/models/{GEMINI_MODEL}:generateContent",
+                               body, {"Content-Type": "application/json",
+                                      "x-goog-api-key": os.environ["GEMINI_API_KEY"].strip()})
+            with connection.getresponse() as response:
+                if response.status != 200:
+                    raise ProviderError(f"Gemini is unavailable (HTTP {response.status}). Check the key and free quota.")
+                payload = json.loads(response.read(160_000))
+        parts = payload["candidates"][0]["content"]["parts"]
+        return "".join(part["text"] for part in parts if not part.get("thought"))
+    except (OSError, HTTPException, ValueError, TypeError, KeyError, IndexError) as error:
+        raise ProviderError("Gemini returned no usable plan or could not be reached.") from error
 
 
 def hosted(question, dataset, feedback=None):

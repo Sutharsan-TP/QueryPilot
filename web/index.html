@@ -54,7 +54,7 @@
           <a href="#querypilot">QueryPilot</a>
           <a href="#analytics">Analytics</a>
           <a href="#library">Library</a>
-          <a href="#canvas">Canvas</a><a href="#reports">Reports</a><a href="#workflows">Workflows</a><a href="#scenarios">Scenarios</a>
+          <a href="#canvas">Canvas</a><a href="#reports">Reports</a><a href="#agent">Agent</a><a href="#workflows">Workflows</a><a href="#scenarios">Scenarios</a>
         </nav>
 
       <div id="rail-favourites"></div><button id="preferences">⚙ &nbsp; Settings</button>
@@ -102,6 +102,7 @@
                 <div class="composer">
                   <textarea id="question" maxlength="600" rows="2" required placeholder="What is total revenue by region?"></textarea>
                   <div class="composer-actions">
+                    <label><input type="checkbox" id="auto-report"> Pin successful result to Reports</label>
                     <span id="query-hint">Ctrl + Enter to run</span>
                     <button id="run-query" class="primary-button" type="submit">Ask QueryPilot <span aria-hidden="true">→</span></button>
                   </div>
@@ -214,6 +215,7 @@
     <div class="panel-heading"><h2>Settings</h2><form method="dialog"><button class="link-button">Done</button></form></div>
     <div class="dialog-body studio-settings">
       <h3>Preferences</h3>
+      <a href="#developer" id="developer-shortcut" class="link-button">Developer Mode</a>
       <details><summary>Project activity &amp; diagnostics</summary>
         <p>Upload history is local to this browser or Windows profile. Clearing app storage deletes it. Saved results and questions are stored separately.</p>
         <div id="activity-list"></div>
@@ -225,6 +227,7 @@
           <select id="mode" aria-label="Planner mode">
             <option value="offline">Offline</option>
             <option value="ollama">Ollama (local)</option>
+            <option value="gemini" disabled>Gemini (free project)</option>
             <option value="model" disabled>OpenAI model</option>
           </select>
         </label>

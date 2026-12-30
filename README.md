@@ -151,3 +151,47 @@ Settings can export a technical summary locally. No diagnostic data is submitted
 Use Ctrl+K to search projects and jump to workspace actions. Canvas lays out charts pinned to Reports, with drag reordering and keyboard-accessible move and resize controls. Workflows runs a table profile and one validated metric locally. Review the actual execution trace and approve the result to pin it. Scenario Lab calculates the effect of changes in unit price and volume without altering your data.
 
 Excel import supports standard .xlsx workbooks with one to eight worksheets. Use the first row for headers. Excel date serials remain numeric and formulas use their saved values. Save date columns as ISO text or CSV when using time-series analytics. Settings can trim cell whitespace at import. The SQL editor validates read-only queries through the same SQLite policy used by the planner.
+
+### Optional Gemini planner
+
+Create a Google AI Studio key in a project with Cloud Billing disabled and confirm the project has free-tier access. A Gemini inference key cannot verify billing status. QueryPilot requires both GEMINI_API_KEY and QUERYPILOT_GEMINI_FREE_PROJECT=1 before enabling Gemini. Set these in the environment that launches QueryPilot. Keep the key out of project exports, chat and Git.
+
+Select Gemini under Settings → Planner. Offline rules run first. If a question needs Gemini, the adapter sends the question and table/column names and types to Google. Do not paste private data into the question. SQL validation, execution, and result rows remain local. A missing key, provider failure or exhausted quota falls back to Offline rules. If Offline rules cannot answer, rewrite the question or use the metric editor.
+
+To have QueryPilot take a local action, select **Pin successful result to Reports** before running a question. The app validates and executes the query and pins the result only after success. Uploaded data stays read-only.
+
+### Local CSV-to-report command
+
+Open Workflows → CSV to report, select a current CSV and optionally an earlier CSV, then ask an analysis question. In Offline mode, try "Count rows in report_data" or "Total amount in report_data" if the CSV has an amount column. Selecting Gemini lets the planner propose SQL for other wording under the same rules as regular queries. The results stay local. Saving another draft asks before overwriting your existing draft. Pin the draft in Reports when ready.
+
+Local clients can discover commands with GET /api/commands and invoke them with POST /api/commands on the QueryPilot loopback address. Send JSON with command set to csv_to_report, question, planner (offline or gemini), and current (an object with name and base64 data). Optionally add baseline in the same file format. The response includes command steps, the resulting draft, and the earlier result when requested. QueryPilot compares scalar results or grouped numeric results in its Workflows screen. Clients can use the same result contract in their own interface.
+
+The command never changes the active dataset or project. Staged files are discarded after execution. To replace active data, use the separate Data import and confirm the app's replacement review. The command is available to local clients and does not publish an MCP server or web deployment.
+
+### Agent Panel and comparison demo
+
+Open **Agent**, select **Use demo CSVs**, then choose **Prepare plan** and **Approve and run**. The demo compares revenue by region and prepares a report draft with the largest changes. Open the draft in Reports to inspect or pin it. For your own comparison, choose an earlier and a current CSV. The files must total 12 MB or less. A comparable result has up to 100 unique groups or one overall value per period.
+
+The panel supports Offline, Ollama and Gemini. Start Ollama locally and run `ollama pull qwen2.5-coder:1.5b` if needed. For Gemini, use the billing-disabled project configuration above. Each planner request includes the available comparison command, shared column names and numeric capabilities, and your question. Keep sensitive values out of the question. Input rows, results, and SQL execution stay local. If the selected model is unavailable or produces an invalid command, supported Offline wording still works.
+
+The plan request returns a temporary plan ID and the exact metric to review. The execution request accepts that ID and the same files, then validates the calculation against both staged databases. IDs expire after ten minutes and are used once. Cancel stops the panel from saving a draft. If a planner or local calculation is already running, that bounded operation may finish in the background. Staging never overwrites the input files or changes the active dataset. Replacing an existing draft prompts for confirmation. Active data replacement remains a separate, confirmed import.
+
+Local clients can discover `plan_csv_comparison` and `run_csv_comparison` through `GET /api/commands`. Both accept JSON through `POST /api/commands`. Request `stream: true` on execution for newline-delimited progress and the final result. The browser owns draft storage. The command interface has no file-editing or source replacement action.
+
+### Agent workspace actions
+
+Open **Agent → Workspace actions**, choose Gemini or Ollama, and describe one action. Review the exact action and approve before it runs. Try “profile sales,” “run my saved workflow,” “chart revenue by region and add it to Canvas,” or “simulate 500 price and 1000 units with a 10% price increase and a 5% volume decrease.” The agent can open or create projects, profile tables, run read-only questions, preview or pin charts, rerun saved questions and analyst workflows, and calculate revenue scenarios.
+
+The planner receives command descriptions, the question, active schema, and a limited list of project and saved-question titles. Avoid putting private records in labels or prompts. Query results stay local. Publication appends a chart without overwriting an existing item. The agent has no file write, deletion, or dataset replacement command. A project switch explicitly discloses that it may switch the active dataset.
+
+Save an approved comparison with **Save as recipe**. In the same project, pick the recipe and select a new earlier and current CSV. **Prepare plan** rechecks the saved calculation against both files without calling Gemini or Ollama. Review the calculation and draft or publication destination, then approve the new run. Recipes store the calculation, title, and destination, without storing input files or results.
+
+### Developer Mode
+
+Set QUERYPILOT_DEV_ROOT to the absolute path of your local QueryPilot Git checkout before starting QueryPilot. Open Settings → Developer Mode. Select a source file and line range, describe a small change, and review its unified diff. Applying the diff needs explicit approval. The plan expires after ten minutes and any intervening file change invalidates it. Changes to bundled application assets require rebuilding the installer to appear in the installed app.
+
+Use Ollama to keep the selected code local. Gemini requires the existing free-project configuration and an explicit checkbox allowing the selected lines, filename, and request to be sent. Syntax checks require a separate approval. The current tools parse Python syntax or run the fixed Node syntax check. Developer Mode edits an allowlisted existing file and gives the model no shell, arbitrary path access, test execution, Git push, or deployment command.
+
+In Developer Mode, use **Preview model context** before sending anything. The panel shows the selected code, request, system instructions, response schema, and an approximate input token estimate. The estimate is a local heuristic, not a provider token count. If you change the file, selected lines, request, or model after preview, QueryPilot requires a new preview. The latest Developer Mode edit per file can be reversed during the same server session using **Review undo**. Review the reverse diff and approve it. Undo refuses to overwrite a file changed since the edit.
+
+In Developer Mode, expand **Multi-file edit and static preview** to select two to four files with one line range each. Review the combined context, request a proposal, and inspect the combined diff. **Open static local preview** renders proposed HTML and CSS without running the app's JavaScript or accessing project data. **Approve all file edits** writes the reviewed changes only after rechecking the selected files. An apply failure attempts to roll back writes already made and names any files requiring manual recovery. After applying, review and approve syntax checks separately in the single-file controls.

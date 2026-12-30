@@ -18,14 +18,21 @@ from uuid import uuid4
 
 from database import execute, quote, validate, MAX_UPLOAD, QueryError, PolicyError, health, ingest, open_csv, preview
 from investigations import investigate
+from developer_mode import DEV_COMMANDS, FILES as DEV_FILES, checkout, dispatch_dev, developer_preview
 from metrics import metric_plan
+from local_commands import (
+    COMMAND, PLAN_COMPARISON, RUN_COMPARISON, comparison_files, csv_to_report,
+    fingerprint, plan_comparison, run_comparison, WORKSPACE_PLAN, workspace_action,
+)
 from joins import check_join
-from planner import model_enabled, seed
+from planner import gemini_enabled, model_enabled, seed
 from workflow import compile_langgraph, run
 
 STATIC = Path(__file__).with_name("web")
 IDLE_SECONDS = 3600
 ENCODED_UPLOAD = (MAX_UPLOAD * 4 // 3) + 24_000
+COMPARISON_PLAN_SECONDS = 600
+LOCAL_COMMANDS = (COMMAND, PLAN_COMPARISON, RUN_COMPARISON, WORKSPACE_PLAN)
 REPAIR_QUESTION = "What is total revenue by region?"
 
 
@@ -49,6 +56,9 @@ class Workspace:
         self.directory = Path(directory)
         self.graph = graph
         self.lock = threading.Lock()
+        self.command_lock = threading.Lock()
+        self.comparison_plans = OrderedDict()
+        self.developer_plans = {}
         self.last_access = monotonic()
         self.dataset = None
         self.preview_cache = OrderedDict()
@@ -91,7 +101,7 @@ class Workspace:
     def data(self):
         self.last_access = monotonic()
         return {"dataset": self.dataset.metadata() if self.dataset else None,
-                "model": model_enabled(), "engine": "LangGraph" if self.graph else "Local state machine"}
+                "model": model_enabled(), "gemini": gemini_enabled(), "engine": "LangGraph" if self.graph else "Local state machine"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -150,13 +160,33 @@ class Handler(BaseHTTPRequestHandler):
             self.error(403, "Use the local QueryPilot address.")
             return
         url = urlsplit(self.path)
+        if url.path.startswith("/developer-preview/"):
+            try:
+                content = developer_preview(url.path.rsplit("/",1)[-1], self.workspace.developer_plans).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; "
+                                 "base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
+                self.end_headers()
+                self.wfile.write(content)
+            except (ValueError, OSError):
+                self.error(409, "Preview expired or source changed. Prepare a new combined diff.")
+            return
         assets = {"/": ("index.html", "text/html"), "/styles.css": ("styles.css", "text/css"),
-                  "/ui.js": ("ui.js", "text/javascript"), "/period.mjs": ("period.mjs", "text/javascript")}
+                  "/ui.js": ("ui.js", "text/javascript"), "/period.mjs": ("period.mjs", "text/javascript"),
+                  "/agent_history.mjs": ("agent_history.mjs", "text/javascript")}
         if url.path in assets:
             filename, media_type = assets[url.path]
             content = (STATIC / filename).read_bytes()
             self.headers_for(200, media_type + "; charset=utf-8", len(content))
             self.wfile.write(content)
+            return
+        if url.path == "/api/commands":
+            self.send_json({"version": 1, "commands": LOCAL_COMMANDS, "gemini": gemini_enabled(),
+                            "developer_files": DEV_FILES if checkout() else []})
             return
         with self.workspace.lock:
             if url.path == "/api/project-source":
@@ -191,15 +221,26 @@ class Handler(BaseHTTPRequestHandler):
             self.error(403, "Use the local QueryPilot address.")
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers", "/api/join-check", "/api/investigate", "/api/analytics-rows", "/api/sql-preview", "/api/import-preview"}:
+        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers", "/api/join-check", "/api/investigate", "/api/analytics-rows", "/api/sql-preview", "/api/import-preview", "/api/commands"}:
             self.error(404, "This action is unavailable.")
             return
         try:
-            payload = self.get_payload(ENCODED_UPLOAD if path in {"/api/dataset", "/api/csv-headers", "/api/import-preview"} else 256_000)
+            payload = self.get_payload(ENCODED_UPLOAD if path in {"/api/dataset", "/api/csv-headers", "/api/import-preview", "/api/commands"} else 256_000)
         except (ValueError, TimeoutError):
             self.error(400, "Invalid request or upload size. The file limit is 12 MB combined.")
             return
         try:
+            if path == "/api/commands":
+                if payload.get("command") not in [item["name"] for item in LOCAL_COMMANDS] + list(DEV_COMMANDS):
+                    raise ValueError("Unknown local command.")
+                if not self.workspace.command_lock.acquire(blocking=False):
+                    self.error(409, "A local report command is already running.")
+                    return
+                try:
+                    self.dispatch_command(payload)
+                finally:
+                    self.workspace.command_lock.release()
+                return
             with self.workspace.lock:
                 if path == "/api/query":
                     self.ask(payload)
@@ -340,6 +381,69 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError):
             return
 
+    def dispatch_command(self, payload):
+        command = payload["command"]
+        workspace = self.workspace
+        if command in DEV_COMMANDS:
+            self.send_json(dispatch_dev(payload, workspace.developer_plans))
+            return
+        if command == COMMAND["name"]:
+            self.send_json(csv_to_report(payload, workspace.directory, workspace.graph))
+            return
+
+        if command == WORKSPACE_PLAN["name"]:
+            dataset = workspace.dataset
+            if payload.get("dataset") != (dataset.path.stem if dataset else None):
+                dataset = None
+            self.send_json(workspace_action(payload, dataset))
+            return
+
+        plans = workspace.comparison_plans
+        now = monotonic()
+        while plans and next(iter(plans.values()))[0] <= now:
+            plans.popitem(last=False)
+        if command == PLAN_COMPARISON["name"]:
+            result, snapshot = plan_comparison(payload, workspace.directory)
+            if snapshot is not None:
+                key = uuid4().hex
+                plans[key] = (monotonic() + COMPARISON_PLAN_SECONDS, snapshot)
+                if len(plans) > 8:
+                    plans.popitem(last=False)
+                result["plan_id"] = key
+            self.send_json(result)
+            return
+
+        key = payload.get("plan_id")
+        if not isinstance(key, str) or key not in plans:
+            self.error(409, "This plan expired or was used. Prepare a new plan.")
+            return
+        files = comparison_files(payload)
+        _, snapshot = plans[key]
+        if fingerprint(files) != snapshot["fingerprint"]:
+            self.error(409, "The CSVs changed after review. Prepare a new plan.")
+            return
+        del plans[key]
+        if payload.get("stream") is not True:
+            self.send_json(run_comparison(files, snapshot, workspace.directory, lambda *_: None))
+            return
+
+        self.headers_for(200, "application/x-ndjson; charset=utf-8")
+
+        def emit(message):
+            self.wfile.write((json.dumps(message, ensure_ascii=True) + "\n").encode("ascii"))
+            self.wfile.flush()
+
+        def progress(stage, detail):
+            emit({"kind": "progress", "stage": stage, "detail": detail})
+
+        try:
+            result = run_comparison(files, snapshot, workspace.directory, progress)
+            emit({"kind": "result", "result": result})
+        except (ValueError, QueryError, PolicyError) as error:
+            emit({"kind": "error", "detail": str(error)})
+        except sqlite3.Error:
+            emit({"kind": "error", "detail": "SQLite could not compare the staged files."})
+
     def ask(self, payload):
         dataset = self.workspace.dataset
         question = payload.get("question")
@@ -377,7 +481,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.error(400, "Use a join definition on its own.")
                 return
             mode, seeded = "offline", False
-        if mode not in ("offline", "ollama", "model") or (mode == "model" and not model_enabled()):
+        if mode not in ("offline", "ollama", "gemini", "model") or (mode == "model" and not model_enabled()):
             self.error(400, "This planner mode is unavailable.")
             return
         if seeded and (not dataset.sample or mode != "offline" or question.strip() != REPAIR_QUESTION):

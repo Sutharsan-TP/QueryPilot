@@ -17,7 +17,7 @@ from urllib.request import Request, urlopen
 
 from app import Handler, Workspace
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 ORIGIN = "https://github.com/Sutharsan-TP/QueryPilot"
 RELEASE_API = "https://api.github.com/repos/Sutharsan-TP/QueryPilot/releases/latest"
 INSTALLER = "QueryPilot-Setup.exe"
@@ -118,7 +118,7 @@ class DesktopHandler(Handler):
 def main():
     if "--verify-bundle" in sys.argv:
         from app import STATIC
-        for asset in ("index.html", "ui.js", "styles.css", "period.mjs"):
+        for asset in ("index.html", "ui.js", "styles.css", "period.mjs", "agent_history.mjs"):
             if not (STATIC / asset).read_bytes():
                 raise RuntimeError(f"Missing bundled asset: {asset}")
         return

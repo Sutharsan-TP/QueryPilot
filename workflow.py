@@ -9,7 +9,7 @@ from database import Dataset, PolicyError, QueryError, execute, validate
 from followup import filtered_sql
 from joins import check_join
 from metrics import metric_plan
-from planner import OLLAMA_MODEL, ProviderError, hosted, local_model, offline
+from planner import OLLAMA_MODEL, ProviderError, gemini, hosted, local_model, offline
 
 MAX_REPAIRS = 2
 END = "__end__"
@@ -89,6 +89,12 @@ def plan(state):
             proposal = hosted(question, state["dataset"])
         else:
             proposal = offline(question, state["dataset"])
+            if state["mode"] == "gemini" and proposal["status"] == "unsupported":
+                try:
+                    proposal = gemini(question, state["dataset"])
+                    source = "Gemini"
+                except ProviderError as error:
+                    proposal = {**proposal, "plan": f"{error} Using Offline rules. {proposal['plan']}"}
             if state["mode"] == "ollama" and proposal["status"] == "unsupported":
                 try:
                     proposal = local_model(question, state["dataset"])
