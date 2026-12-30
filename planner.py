@@ -9,6 +9,8 @@ from http.client import HTTPConnection, HTTPSConnection, HTTPException
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
+from gemini_settings import configuration as gemini_configuration
+
 from database import Dataset, inspect, quote
 
 SALES = (
@@ -302,9 +304,13 @@ def ollama_json(messages, schema):
 GEMINI_MODEL = "gemini-2.5-flash-lite"
 
 
+def gemini_setup():
+    return gemini_configuration()[1]
+
+
 def gemini_enabled():
-    return bool(os.getenv("GEMINI_API_KEY", "").strip()
-                and os.getenv("QUERYPILOT_GEMINI_FREE_PROJECT") == "1")
+    settings = gemini_setup()
+    return settings["key_configured"] and settings["free_project_confirmed"]
 
 
 def gemini(question, dataset):
@@ -315,7 +321,8 @@ def gemini(question, dataset):
 
 
 def gemini_json(messages, schema=None):
-    if not gemini_enabled():
+    key, settings = gemini_configuration()
+    if not key or not settings["free_project_confirmed"]:
         raise ProviderError("Gemini needs a key from a project with billing disabled.")
     instruction, context = messages
     generation = {"responseMimeType": "application/json", "maxOutputTokens": 1600, "temperature": 0}
@@ -331,7 +338,7 @@ def gemini_json(messages, schema=None):
         with closing(HTTPSConnection("generativelanguage.googleapis.com", timeout=12)) as connection:
             connection.request("POST", f"/v1beta/models/{GEMINI_MODEL}:generateContent",
                                body, {"Content-Type": "application/json",
-                                      "x-goog-api-key": os.environ["GEMINI_API_KEY"].strip()})
+                                      "x-goog-api-key": key})
             with connection.getresponse() as response:
                 if response.status != 200:
                     raise ProviderError(f"Gemini is unavailable (HTTP {response.status}). Check the key and free quota.")

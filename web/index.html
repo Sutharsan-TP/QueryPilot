@@ -232,6 +232,21 @@
           </select>
         </label>
 
+      <p id="gemini-setup-hint" class="analytics-status" hidden></p>
+      <details id="gemini-settings" hidden>
+        <summary>Gemini API key</summary>
+        <form id="gemini-key-form" autocomplete="off">
+          <label for="gemini-key">Google AI Studio API key</label>
+          <input id="gemini-key" type="password" maxlength="256" autocomplete="new-password" required>
+          <label class="gemini-confirm"><input id="gemini-free-project" type="checkbox" required>
+            My Google project has Cloud Billing disabled
+          </label>
+          <p>Windows encrypts the saved key for your account. Gemini receives your request and the context you approve. Dataset rows stay on this device.</p>
+          <button type="submit" class="primary-button">Save and enable Gemini</button>
+          <button type="button" id="gemini-remove-key" class="download-button" hidden>Remove saved key</button>
+          <p id="gemini-key-status" role="status"></p>
+        </form>
+      </details>
       <section id="desktop-updates" hidden><h3>Windows updates</h3><p id="installed-version"></p><p id="update-status" role="status"></p><button type="button" id="check-update" class="download-button">Check for updates</button> <button type="button" id="install-update" class="primary-button" hidden>Open installer</button> <a href="https://github.com/Sutharsan-TP/QueryPilot/releases/latest" target="_blank" rel="noopener noreferrer">GitHub Releases</a></section>
       <details><summary>Import options</summary><label>Trim whitespace from CSV and Excel cells<input type="checkbox" id="trim-import"></label>        <div class="preset-controls">
           <label for="csv-preset">CSV import preset</label>

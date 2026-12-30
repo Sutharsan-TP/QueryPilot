@@ -12,7 +12,7 @@ from uuid import uuid4
 
 IMAGE = "querypilot-preview:local"
 EXTRA_SOURCES = ("runtime_preview.py", "developer_mode.py", "excel_import.py", "followup.py",
-                 "investigations.py", "joins.py", "metrics.py")
+                 "investigations.py", "joins.py", "metrics.py", "gemini_settings.py")
 MAX_OUTPUT = 2 * 1024 * 1024
 
 HARNESS = """

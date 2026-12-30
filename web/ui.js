@@ -185,7 +185,7 @@ function setExamples() {
 function setDataset(data) {
   dataset = data.dataset;
   if (document.body.dataset.service === "data") renderLineage();
-  mode.querySelector('option[value="gemini"]').disabled = !data.gemini;
+  applyGeminiAvailability(data.gemini_setup);
   if (data.gemini && localStorage.getItem("querypilot.planner") === "gemini") mode.value = "gemini";
   mode.querySelector('option[value="model"]').disabled = !data.model;
   if (!data.model && mode.value === "model") mode.value = "offline";
@@ -230,6 +230,14 @@ function setDataset(data) {
   if (openedQuestion) showSavedSql();
   if (get("analytics-form")) mountAnalytics();
   if (document.body.dataset.service === "workflows") renderWorkflows(get("service-content"));
+  if (document.body.dataset.service === "scenarios") {
+    const page = get("service-content");
+    page.querySelector(".scenario-source")?.remove();
+    const form = page.querySelector(".scenario-lab");
+    if (dataset && form) {
+      mountScenarioSource(page,[...form.querySelectorAll('input[type="number"]')],() => form.oninput());
+    }
+  }
 }
 
 function setView(chart) {
@@ -1921,16 +1929,19 @@ async function configureDesktopUpdates() {
       install.hidden = !available;
       status.textContent = available ? "Version " + available + " is available." : "No newer Windows release is available.";
     } catch (error) {
+      available = null;
       install.hidden = true;
       status.textContent = error.message;
     } finally {
-      check.disabled = install.disabled = false;
+      check.disabled = !desktop.updates;
+      install.disabled = !available;
     }
   }
   check.onclick = () => requestUpdate("check");
   install.onclick = () => requestUpdate("install");
 }
 configureDesktopUpdates();
+configureGeminiSettings();
 try {
   if (localStorage.getItem("querypilot.planner") === "ollama") mode.value = "ollama";
 } catch {}
@@ -2851,7 +2862,11 @@ function renderScenarios(content, scenario = [500,1000,10,-5]) {
       return;
     }
     const [price,units,priceChange,volumeChange,altPrice,altVolume] = inputs.map(input => input.valueAsNumber);
-    sliders.forEach((slider,index) => { slider.value = inputs[index+2].value; });
+    sliders.forEach((slider,index) => {
+      const value = inputs[index+2].valueAsNumber;
+      slider.max = String(Math.max(100,Math.ceil(value)));
+      slider.value = String(value);
+    });
     const before = price*units;
     const after = before*(1+priceChange/100)*(1+volumeChange/100);
     const alternative = before*(1+altPrice/100)*(1+altVolume/100);
@@ -3890,7 +3905,9 @@ async function mountDeveloperMode(container) {
     file.replaceChildren(...info.developer_files.map(name => new Option(name)));
     const planner = element("select");
     planner.append(new Option("Ollama (local)","ollama"));
-    if (info.gemini) planner.append(new Option("Gemini (free project)","gemini"));
+    const gemini = new Option("Gemini (free project)","gemini");
+    gemini.disabled = !info.gemini;
+    planner.append(gemini);
     const start = element("input"), end = element("input");
     for (const input of [start,end]) { input.type = "number"; input.min = 1; input.value = 1; }
     const task = element("textarea");
@@ -3982,16 +3999,18 @@ async function mountDeveloperMode(container) {
       review.replaceChildren(element("h2",file.value + " · undo changes"),
         element("pre",restoration.diff,"developer-code"),
         button("Approve undo",() => process(async () => {
-          const response = await command("dev_undo",{version:restoration.version,approved:true});
+          const response = await command("dev_undo",{undo_id:restoration.undo_id,approved:true});
           await refreshSource(response.detail);
         }),"primary-button"),button("Cancel",() => review.replaceChildren(),"download-button"));
     }),"download-button");
     const check = button("Review syntax check", () => {
+      if (!source) { status.textContent = "Load the file before reviewing a syntax check."; return; }
+      const version = source.version;
       const detail = file.value.endsWith(".py") ? "Parse Python syntax without running the file" :
-        "Run the fixed command node --check on the selected file";
+        "Run the fixed command node --check on a temporary JavaScript module copy";
       review.replaceChildren(element("h2","Approve syntax check"),element("p",detail + " · " + file.value),
         button("Approve check",() => process(async () => {
-          const result = await command("dev_check",{approved:true});
+          const result = await command("dev_check",{version,approved:true});
           review.replaceChildren();
           status.textContent = result.detail;
         }),"primary-button"),button("Cancel",() => review.replaceChildren(),"download-button"));
@@ -4052,7 +4071,9 @@ function mountMultiFileDeveloper(container,info) {
   addSelection();
   const provider = element("select");
   provider.append(new Option("Ollama (local)","ollama"));
-  if (info.gemini) provider.append(new Option("Gemini (free project)","gemini"));
+  const gemini = new Option("Gemini (free project)","gemini");
+  gemini.disabled = !info.gemini;
+  provider.append(gemini);
   const task = element("textarea");
   task.maxLength = 600;
   task.rows = 3;
@@ -4486,8 +4507,12 @@ function mountWorkflowBuilder(container) {
       const title = name.value.trim();
       if (!title) throw new Error("Enter a workflow name.");
       const items = read();
-      const existing = items.find(item => item.id === stored.value ||
-        item.name.toLowerCase() === title.toLowerCase());
+      const selected = items.find(item => item.id === stored.value);
+      const named = items.find(item => item.name.toLowerCase() === title.toLowerCase());
+      if (selected && named && selected.id !== named.id) {
+        throw new Error("Another saved workflow already uses this name.");
+      }
+      const existing = selected || named;
       if (existing && !confirm("Replace the saved workflow “"+existing.name+"”?")) return;
       if (!existing && items.length >= 20) throw new Error("This project holds up to twenty workflow graphs.");
       const graph = {id:existing?.id || crypto.randomUUID(),name:title,nodes};
@@ -4531,4 +4556,81 @@ function mountWorkflowBuilder(container) {
   refreshSaved();
   redraw();
   container.append(panel);
+}
+
+function applyGeminiAvailability(settings) {
+  const enabled = Boolean(settings?.key_configured && settings?.free_project_confirmed);
+  for (const option of document.querySelectorAll('select option[value="gemini"]')) {
+    const select = option.closest("select");
+    option.disabled = !enabled;
+    if (!enabled && select.value === "gemini") {
+      const fallback = [...select.options].find(item => !item.disabled && item.value === "offline") ||
+        [...select.options].find(item => !item.disabled);
+      select.value = fallback?.value || "";
+      if (select !== mode) select.dispatchEvent(new Event("change",{bubbles:true}));
+    }
+  }
+  const hint = get("gemini-setup-hint");
+  hint.hidden = enabled;
+  hint.textContent = settings?.settings_available
+    ? "Open Gemini API key below to enable this planner."
+    : "Set GEMINI_API_KEY and QUERYPILOT_GEMINI_FREE_PROJECT=1 in the environment, or save your key in the Windows app.";
+  return enabled;
+}
+
+async function configureGeminiSettings() {
+  const panel = get("gemini-settings");
+  const form = get("gemini-key-form");
+  const input = get("gemini-key");
+  const confirmed = get("gemini-free-project");
+  const remove = get("gemini-remove-key");
+  const status = get("gemini-key-status");
+  function showState(settings) {
+    applyGeminiAvailability(settings);
+    remove.hidden = !settings.saved_key && !settings.storage_error;
+    status.textContent = settings.storage_error ? "Windows could not read the saved key. Replace or remove it." :
+      settings.saved_key ? "A key is saved for this Windows account." :
+      settings.key_configured ? "A key is available from the launch environment." : "No key is saved.";
+  }
+  try {
+    const settings = await json(await fetch("/api/desktop/gemini"));
+    if (!settings.settings_available) return;
+    panel.hidden = false;
+    showState(settings);
+  } catch { return; }
+  async function change(action) {
+    const controls = [...form.elements];
+    const payload = action === "save" ? {action,key:input.value,free_project:confirmed.checked} : {action};
+    controls.forEach(control => { control.disabled = true; });
+    status.textContent = action === "save" ? "Saving with Windows protection…" : "Removing saved key…";
+    try {
+      const settings = await json(await post("/api/desktop/gemini",payload));
+      showState(settings);
+      if (action === "save") {
+        mode.value = "gemini";
+        localStorage.setItem("querypilot.planner","gemini");
+        status.textContent = "Key saved. Gemini is selected. No model request was made.";
+      } else {
+        status.textContent = settings.key_configured ? "Saved key removed. The launch environment still provides a key." :
+          "Saved key removed. Gemini is off.";
+        if (!settings.key_configured && localStorage.getItem("querypilot.planner") === "gemini") {
+          localStorage.setItem("querypilot.planner","offline");
+        }
+      }
+    } catch (error) { status.textContent = error.message; }
+    finally {
+      input.value = "";
+      confirmed.checked = false;
+      controls.forEach(control => { control.disabled = false; });
+    }
+  }
+  form.onsubmit = event => {
+    event.preventDefault();
+    change("save");
+  };
+  remove.onclick = () => { if (confirm("Remove the Gemini key saved by QueryPilot on this device?")) change("remove"); };
+  get("preferences-dialog").addEventListener("close", () => {
+    input.value = "";
+    confirmed.checked = false;
+  });
 }

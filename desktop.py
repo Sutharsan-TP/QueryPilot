@@ -16,8 +16,9 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from app import Handler, Workspace
+from gemini_settings import configure_windows_storage, configuration, update_configuration
 
-VERSION = "0.5.0"
+VERSION = "0.5.1"
 ORIGIN = "https://github.com/Sutharsan-TP/QueryPilot"
 RELEASE_API = "https://api.github.com/repos/Sutharsan-TP/QueryPilot/releases/latest"
 INSTALLER = "QueryPilot-Setup.exe"
@@ -30,7 +31,10 @@ def windows_update_transport():
 
 def windows_fetch(url, destination, limit, timeout):
     """Use the OS-managed HTTPS client in the packaged Windows app."""
-    system_root = Path(os.environ["SystemRoot"])
+    root = os.environ.get("SystemRoot")
+    if not root or not Path(root).is_absolute():
+        raise ValueError("The Windows system directory is unavailable. Open GitHub Releases to update.")
+    system_root = Path(root)
     # A 32-bit process on 64-bit Windows may need Sysnative to reach system curl.
     curl = next((system_root / folder / "curl.exe" for folder in ("Sysnative", "System32")
                  if (system_root / folder / "curl.exe").is_file()), None)
@@ -68,15 +72,24 @@ def latest_update(current_version=None):
             if error.code == 404:
                 return None
             raise
+    if not isinstance(release,dict):
+        raise ValueError("GitHub returned invalid release information.")
     tag = release.get("tag_name", "")
+    if not isinstance(tag,str):
+        raise ValueError("GitHub returned an invalid release tag.")
     if not re.fullmatch(r"v\d{1,6}\.\d{1,6}\.\d{1,6}", tag):
         return None
     if tuple(map(int, tag[1:].split("."))) <= tuple(map(int, (current_version or VERSION).split("."))):
         return None
     url = f"{ORIGIN}/releases/download/{tag}/{INSTALLER}"
-    for asset in release.get("assets", []):
-        digest = asset.get("digest") or ""
-        if asset.get("browser_download_url") == url and re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+    assets = release.get("assets")
+    if not isinstance(assets,list):
+        raise ValueError("GitHub returned an invalid release asset list.")
+    for asset in assets:
+        if not isinstance(asset,dict):
+            continue
+        digest = asset.get("digest")
+        if asset.get("browser_download_url") == url and isinstance(digest,str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             return tag, url, digest[7:]
     raise ValueError("The release is missing a verified Windows installer.")
 
@@ -115,6 +128,12 @@ class DesktopHandler(Handler):
     update_lock = threading.Lock()
 
     def do_GET(self):
+        if self.path == "/api/desktop/gemini":
+            if self.trusted_request():
+                self.send_json(configuration()[1])
+            else:
+                self.error(403,"Use the QueryPilot window.")
+            return
         if self.path == "/api/desktop":
             if self.trusted_request():
                 self.send_json({"version": VERSION, "updates": getattr(sys, "frozen", False)})
@@ -124,6 +143,17 @@ class DesktopHandler(Handler):
         super().do_GET()
 
     def do_POST(self):
+        if self.path == "/api/desktop/gemini":
+            if not self.trusted_request():
+                self.error(403,"Use the QueryPilot window.")
+                return
+            try:
+                self.send_json(update_configuration(self.get_payload(2048)))
+            except ValueError as error:
+                self.error(400,str(error))
+            except (OSError, TimeoutError):
+                self.error(500,"Windows could not save or remove the local Gemini credential.")
+            return
         if self.path != "/api/desktop/update":
             return super().do_POST()
         if not self.trusted_request() or not getattr(sys, "frozen", False):
@@ -164,7 +194,11 @@ def main():
         with Path(sys.argv[2]).open("x",encoding="utf-8") as report:
             try:
                 baseline = sys.argv[3] if len(sys.argv) == 4 else "0.0.0"
-                tag,url,digest = latest_update(current_version=baseline)
+                update = latest_update(current_version=baseline)
+                if update is None:
+                    json.dump({"installed":VERSION,"detected":None,"verified_download":False},report)
+                    return
+                tag,url,digest = update
                 with tempfile.TemporaryDirectory(prefix="querypilot-update-probe-") as directory:
                     download_installer(url,Path(directory)/INSTALLER,digest)
                 json.dump({"installed":VERSION,"detected":tag,"verified_download":True},report)
@@ -180,6 +214,7 @@ def main():
     import webview
     data = Path(os.environ["LOCALAPPDATA"]) / "QueryPilot"
     data.mkdir(parents=True, exist_ok=True)
+    configure_windows_storage(data)
     with tempfile.TemporaryDirectory(prefix="querypilot-") as directory:
         with ThreadingHTTPServer(("127.0.0.1", PORT), DesktopHandler) as server:
             server.workspace = Workspace(directory, None)

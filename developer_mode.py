@@ -175,13 +175,14 @@ def dispatch_dev(payload, plans):
         if not undo or undo[0] != target or undo[1] != fingerprint(raw):
             raise ValueError("Undo is unavailable because there is no saved edit or the file changed.")
         _, version, before = undo
+        undo_id = fingerprint((version + fingerprint(before)).encode("ascii"))
         if command == "dev_undo_preview":
             diff = "".join(difflib.unified_diff(raw.decode("utf-8").splitlines(keepends=True),
                            before.decode("utf-8").splitlines(keepends=True),
                            fromfile=payload["file"]+" (current)",tofile=payload["file"]+" (restore)"))
-            return {"diff":diff,"version":version}
-        if payload.get("approved") is not True or payload.get("version") != version:
-            raise ValueError("Review and approve the undo diff before restoring.")
+            return {"diff":diff,"undo_id":undo_id}
+        if payload.get("approved") is not True or payload.get("undo_id") != undo_id:
+            raise ValueError("The undo diff changed or was not approved. Review it again.")
         replace_source(root,payload["file"],target,raw,before)
         try:
             undo_path(root,payload["file"]).unlink(missing_ok=True)
@@ -191,25 +192,10 @@ def dispatch_dev(payload, plans):
     if payload.get("approved") is not True:
         raise ValueError("Explicit approval is required.")
     if command == "dev_check":
-        if target.suffix == ".py":
-            try:
-                ast.parse(raw.decode("utf-8"),filename=target.name)
-            except SyntaxError as error:
-                return {"status":"failed","detail":f"Line {error.lineno}: {error.msg}"}
-            return {"status":"passed","detail":"Python syntax check passed. No project code ran."}
-        if target.suffix not in (".js",".mjs"):
-            raise ValueError("This file type has no configured check.")
-        node = shutil.which("node")
-        if not node:
-            raise ValueError("Node.js is required for the JavaScript syntax check.")
-        try:
-            check = subprocess.run([node,"--check",str(target)],cwd=root,shell=False,
-                                   stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=10,
-                                   env={key:value for key,value in os.environ.items() if key.upper() != "NODE_OPTIONS"})
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise ValueError("The JavaScript syntax check could not complete.") from error
-        return {"status":"passed" if check.returncode == 0 else "failed",
-                "detail":check.stdout.decode("utf-8",errors="replace")[:3000] or "JavaScript syntax check passed."}
+        if payload.get("version") != fingerprint(raw):
+            raise ValueError("The source changed after review. Reload the file and approve a fresh syntax check.")
+        check = check_proposed_sources({payload["file"]:(raw,raw)})[0]
+        return {"status":check["status"],"detail":check["detail"]}
     key = payload.get("edit_id")
     plan = plans.get(key) if isinstance(key,str) else None
     if not plan or plan[0] < monotonic() or target != plan[1] or fingerprint(raw) != plan[2]:

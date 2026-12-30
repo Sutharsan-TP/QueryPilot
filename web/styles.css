@@ -694,3 +694,9 @@ html[data-appearance] body :is(select,option,optgroup) {
 .builder-node h3 { margin-top:0; }
 .builder-node fieldset { margin:8px 0; border:1px solid var(--field-border); }
 .builder-node fieldset label { display:block; }
+
+#gemini-key-form { display:grid; gap:10px; padding-top:12px; }
+#gemini-key-form input[type=password] { width:100%; box-sizing:border-box; padding:9px; border:1px solid var(--field-border); border-radius:8px; font:inherit; }
+#gemini-key-form .gemini-confirm { display:flex; justify-content:start; gap:8px; }
+#gemini-key-form p { margin:0; }
+#gemini-key-form button { justify-self:start; }

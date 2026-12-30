@@ -228,3 +228,10 @@ Building the image may download Python and Chromium dependencies. Running a prev
 ### Windows update checks
 
 The packaged Windows updater uses the operating system's HTTPS client to check the public GitHub release and download the installer. It verifies the installer SHA-256 before offering setup. Settings always shows the installed version and links directly to GitHub Releases. If an older installation cannot check for updates, close it and run the current installer over the existing installation.
+
+
+### Gemini key in Windows Settings
+
+Open **Settings → Gemini API key** in the Windows app. Paste a Google AI Studio key from a project with Cloud Billing disabled, confirm the billing setting, and choose **Save and enable Gemini**. Windows protects the saved key for the current Windows account. Saving does not contact Google. QueryPilot cannot inspect the project's billing status from the key, so keep billing disabled on that project.
+
+The saved key takes precedence over the environment configuration. Removing it leaves any launch-environment key in effect. The browser edition continues to use environment configuration. Gemini is optional and unavailable requests fall back to Offline rules. Dataset rows stay local. Gemini receives the authenticated request and the prompt and context needed for the selected action.

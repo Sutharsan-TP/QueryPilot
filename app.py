@@ -25,7 +25,7 @@ from local_commands import (
     fingerprint, plan_comparison, run_comparison, WORKSPACE_PLAN, workspace_action,
 )
 from joins import check_join
-from planner import gemini_enabled, model_enabled, seed
+from planner import gemini_enabled, gemini_setup, model_enabled, seed
 from workflow import compile_langgraph, run
 
 STATIC = Path(__file__).with_name("web")
@@ -101,7 +101,7 @@ class Workspace:
     def data(self):
         self.last_access = monotonic()
         return {"dataset": self.dataset.metadata() if self.dataset else None,
-                "model": model_enabled(), "gemini": gemini_enabled(), "engine": "LangGraph" if self.graph else "Local state machine"}
+                "model": model_enabled(), "gemini": gemini_enabled(), "gemini_setup": gemini_setup(), "engine": "LangGraph" if self.graph else "Local state machine"}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -194,7 +194,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(content)
             return
         if url.path == "/api/commands":
-            self.send_json({"version": 1, "commands": LOCAL_COMMANDS, "gemini": gemini_enabled(),
+            self.send_json({"version": 1, "commands": LOCAL_COMMANDS, "gemini": gemini_enabled(), "gemini_setup": gemini_setup(),
                             "developer_files": DEV_FILES if checkout() else []})
             return
         with self.workspace.lock:

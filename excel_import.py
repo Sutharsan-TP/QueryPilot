@@ -56,7 +56,10 @@ def workbook_csv(content, max_bytes, max_rows):
                             raise ValueError("Excel imports support up to 256 columns per worksheet.")
                         value = cell.findtext(f"{SHEET}v", "")
                         if cell.get("t") == "s":
-                            value = strings[int(value)]
+                            string_index = int(value)
+                            if not 0 <= string_index < len(strings):
+                                raise ValueError("The workbook has an invalid shared text reference.")
+                            value = strings[string_index]
                         elif cell.get("t") == "inlineStr":
                             value = "".join(node.text or "" for node in cell.iter(f"{SHEET}t"))
                         values[column] = value

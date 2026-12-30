@@ -224,7 +224,7 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(list(self.root.iterdir()),[])
 
     def test_developer_diff_requires_approval_and_rejects_stale_source(self):
-        from developer_mode import dispatch_dev
+        from developer_mode import dispatch_dev, save_undo
         (self.root / ".git").mkdir()
         (self.root / "web").mkdir()
         (self.root / "web" / "index.html").write_text("<main>QueryPilot</main>")
@@ -264,13 +264,21 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(source.read_bytes(),b"VALUE = 2\r\n")
             with self.assertRaises(ValueError):
                 dispatch_dev({"command":"dev_check","file":"app.py"},plans)
-            self.assertEqual(dispatch_dev({"command":"dev_check","file":"app.py","approved":True},plans)["status"],"passed")
+            with self.assertRaisesRegex(ValueError,"changed after review"):
+                dispatch_dev({"command":"dev_check","file":"app.py","approved":True,"version":read["version"]},plans)
+            current = dispatch_dev({"command":"dev_read","file":"app.py"},plans)
+            self.assertEqual(dispatch_dev({"command":"dev_check","file":"app.py","approved":True,
+                                           "version":current["version"]},plans)["status"],"passed")
             with self.assertRaises(ValueError):
                 dispatch_dev({"command":"dev_read","file":"../secret"},plans)
 
             undo = dispatch_dev({"command":"dev_undo_preview","file":"app.py"},{})
             self.assertIn("+VALUE = 1",undo["diff"])
-            restore = {"command":"dev_undo","file":"app.py","version":undo["version"],"approved":True}
+            restore = {"command":"dev_undo","file":"app.py","undo_id":undo["undo_id"],"approved":True}
+            save_undo(self.root,"app.py",b"VALUE = 8\r\n",b"VALUE = 2\r\n")
+            with self.assertRaisesRegex(ValueError,"undo diff changed"):
+                dispatch_dev(restore,plans)
+            save_undo(self.root,"app.py",b"VALUE = 1\r\n",b"VALUE = 2\r\n")
             source.write_bytes(b"VALUE = 4\r\n")
             with self.assertRaises(ValueError):
                 dispatch_dev(restore,plans)
@@ -418,3 +426,66 @@ class ProjectTests(unittest.TestCase):
             self.assertFalse(target.exists())
             desktop.download_installer(asset,target,digest)
             self.assertEqual(target.read_bytes(),b"release")
+
+    def test_updater_rejects_malformed_metadata_without_crashing(self):
+        import desktop
+
+        for metadata in ([], {"tag_name": 9}, {"tag_name": "v9.0.0", "assets": None}):
+            def fetch(url, destination, limit, timeout):
+                destination.write_bytes(json.dumps(metadata).encode())
+            with self.subTest(metadata=metadata), patch("desktop.windows_update_transport",return_value=True), patch(
+                "desktop.windows_fetch",side_effect=fetch
+            ), self.assertRaisesRegex(ValueError,"GitHub returned"):
+                desktop.latest_update("0.5.0")
+
+    def test_gemini_settings_saves_without_network_and_never_returns_the_key(self):
+        from urllib.error import HTTPError
+        from desktop import DesktopHandler
+        from planner import gemini_enabled
+        import gemini_settings
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), DesktopHandler)
+        self.addCleanup(server.server_close)
+        threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.shutdown)
+        address = f"http://127.0.0.1:{server.server_port}/api/desktop/gemini"
+        key = "synthetic-settings-api-key"
+        path = self.root / "gemini-key.dpapi"
+
+        def request(payload=None, origin=None):
+            headers = {"Content-Type":"application/json"}
+            if origin:
+                headers["Origin"] = origin
+            data = json.dumps(payload).encode() if payload is not None else None
+            with urlopen(Request(address,data,headers),timeout=5) as response:
+                return response.read()
+
+        def encrypted(raw, *, decrypt=False):
+            return key.encode() if decrypt else b"fixture-encrypted"
+
+        with patch.object(gemini_settings,"_KEY_FILE",path), patch.object(
+            gemini_settings,"windows_crypt",side_effect=encrypted
+        ), patch.dict("os.environ",{"GEMINI_API_KEY":"","QUERYPILOT_GEMINI_FREE_PROJECT":""}), patch(
+            "planner.HTTPSConnection"
+        ) as connection:
+            self.assertFalse(gemini_enabled())
+            with self.assertRaises(HTTPError) as error:
+                request({"action":"save","key":key})
+            self.assertEqual(error.exception.code,400)
+            error.exception.close()
+            self.assertFalse(path.exists())
+            payload = {"action":"save","key":key,"free_project":True}
+            with self.assertRaises(HTTPError) as error:
+                request(payload,"https://example.org")
+            self.assertEqual(error.exception.code,403)
+            error.exception.close()
+            result = request(payload)
+            self.assertNotIn(key.encode(),result)
+            self.assertTrue(json.loads(result)["saved_key"])
+            self.assertEqual(path.read_bytes(),b"fixture-encrypted")
+            self.assertNotIn(key.encode(),request())
+            self.assertTrue(gemini_enabled())
+            connection.assert_not_called()
+            request({"action":"remove"})
+            self.assertFalse(path.exists())
+            self.assertFalse(gemini_enabled())
