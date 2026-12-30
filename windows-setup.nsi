@@ -7,9 +7,32 @@ Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
 
+!include "FileFunc.nsh"
+Var VerifyOnly
+
+Function .onInit
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/VERIFYONLY" $1
+  IfErrors normal
+  StrCpy $VerifyOnly "yes"
+  InitPluginsDir
+  StrCpy $INSTDIR "$PLUGINSDIR\verify"
+  normal:
+FunctionEnd
+
 Section "QueryPilot"
   SetOutPath "$INSTDIR"
   File "dist\QueryPilot.exe"
+  StrCmp $VerifyOnly "yes" 0 install
+  ExecWait '"$INSTDIR\QueryPilot.exe" --verify-bundle' $0
+  IfErrors failed
+  SetErrorLevel $0
+  Quit
+  failed:
+  SetErrorLevel 1
+  Quit
+  install:
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\QueryPilot.lnk" "$INSTDIR\QueryPilot.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\QueryPilot" "DisplayName" "QueryPilot"

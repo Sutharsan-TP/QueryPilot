@@ -153,7 +153,7 @@ def preset_columns(headers, mapping):
     return [by_source.get(header, (normalize(header), None)) for header in headers]
 
 
-def ingest(path, files, table_name=None, mapping=None):
+def ingest(path, files, table_name=None, mapping=None, trim=False):
     if not files or len(files) > 8:
         raise ValueError("Choose one SQLite file or up to eight CSV files.")
     if sum(len(content) for _, content in files) > MAX_UPLOAD:
@@ -162,6 +162,12 @@ def ingest(path, files, table_name=None, mapping=None):
         if not name or len(name) > 200 or re.search(r"[/\\:\x00-\x1f]", name):
             raise ValueError("Use a plain filename with a supported extension.")
     extensions = {Path(name).suffix.lower() for name, _ in files}
+    workbook = len(files) == 1 and extensions == {".xlsx"}
+    workbook_name = files[0][0] if workbook else None
+    if workbook:
+        from excel_import import workbook_csv
+        files = workbook_csv(files[0][1], MAX_UPLOAD, MAX_CSV_ROWS)
+        extensions = {".csv"}
     if mapping is not None and (table_name is None or extensions != {".csv"} or len(files) != 1):
         raise ValueError("A CSV preset requires one CSV and a table name.")
     if table_name is not None and (extensions != {".csv"} or len(files) != 1
@@ -197,7 +203,7 @@ def ingest(path, files, table_name=None, mapping=None):
                         raise ValueError(f"{filename} has the wrong number of fields on row {row_number}.")
                     if len(records) >= MAX_CSV_ROWS:
                         raise ValueError("Each CSV must contain at most 100,000 data rows.")
-                    records.append(row)
+                    records.append([value.strip() for value in row] if trim else row)
                 if not records:
                     warnings.append(f"{filename} has headers and zero data rows.")
                 nulls = sum(value == "" for row in records for value in row)
@@ -222,7 +228,7 @@ def ingest(path, files, table_name=None, mapping=None):
     finally:
         connection.close()
     label = files[0][0] if len(files) == 1 else f"{len(files)} CSV files"
-    return Dataset(label, path, inspect(path, counts, originals), warnings, single_csv=len(files) == 1)
+    return Dataset(workbook_name or label, path, inspect(path, counts, originals), warnings, single_csv=len(files) == 1 and not workbook)
 
 
 def authorize(dataset, connection, reads=None):
@@ -260,7 +266,7 @@ def translate_error(error):
     raise QueryError("SQLite could not process the query under the configured limits.") from error
 
 
-def validate(dataset, sql):
+def validate(dataset, sql, parameters=()):
     # The prefix check narrows the supported surface. SQLite parses and binds the
     # entire statement under the authorizer before any query runs.
     if (not isinstance(sql, str) or len(sql.encode("utf-8")) > 12_000 or
@@ -270,7 +276,7 @@ def validate(dataset, sql):
     try:
         with readonly(dataset.path) as connection:
             authorize(dataset, connection, reads)
-            with_cursor = connection.execute("EXPLAIN " + sql)
+            with_cursor = connection.execute("EXPLAIN " + sql, parameters)
             with_cursor.close()
     except sqlite3.Error as error:
         translate_error(error)
@@ -279,12 +285,12 @@ def validate(dataset, sql):
     return [[table, column, types[table].get(column, "")] for table, column in sorted(reads)]
 
 
-def execute(dataset, validated_sql):
+def execute(dataset, validated_sql, parameters=()):
     rows, size, truncated = [], 0, False
     try:
         with readonly(dataset.path) as connection:
             authorize(dataset, connection)
-            cursor = connection.execute(validated_sql)
+            cursor = connection.execute(validated_sql, parameters)
             columns = [column[0][:150] for column in cursor.description]
             for record in cursor:
                 row = [bounded_value(value) for value in record]

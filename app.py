@@ -8,6 +8,7 @@ import json
 import sqlite3
 import sys
 import threading
+from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +18,7 @@ from uuid import uuid4
 
 from database import execute, quote, validate, MAX_UPLOAD, QueryError, PolicyError, health, ingest, open_csv, preview
 from investigations import investigate
+from metrics import metric_plan
 from joins import check_join
 from planner import model_enabled, seed
 from workflow import compile_langgraph, run
@@ -27,6 +29,21 @@ ENCODED_UPLOAD = (MAX_UPLOAD * 4 // 3) + 24_000
 REPAIR_QUESTION = "What is total revenue by region?"
 
 
+def impact_value(dataset, metric):
+    """Recalculate the overall value, never sum a truncated set of groups."""
+    if not dataset:
+        return None
+    plan = metric_plan(dataset, metric)
+    total = metric_plan(dataset, {**metric, "group": ""})
+    if "sql" not in plan or "sql" not in total:
+        return {"error": "Check source fields"}
+    try:
+        validate(dataset, total["sql"])
+        return {"value": execute(dataset, total["sql"])["rows"][0][0]}
+    except (QueryError, PolicyError):
+        return {"error": "Calculation unavailable"}
+
+
 class Workspace:
     def __init__(self, directory, graph):
         self.directory = Path(directory)
@@ -34,11 +51,13 @@ class Workspace:
         self.lock = threading.Lock()
         self.last_access = monotonic()
         self.dataset = None
+        self.preview_cache = OrderedDict()
         self.sample = seed(self.directory / "retail.sqlite")
         self.dataset = self.sample
 
     def replace(self, dataset):
         previous, self.dataset = self.dataset, dataset
+        self.preview_cache.clear()
         if previous and not previous.sample:
             previous.path.unlink(missing_ok=True)
         self.last_access = monotonic()
@@ -48,14 +67,26 @@ class Workspace:
             if self.dataset and not self.dataset.sample and monotonic() - self.last_access >= IDLE_SECONDS:
                 self.replace(None)
 
-    def upload(self, files, table_name=None, mapping=None):
+    def upload(self, files, table_name=None, mapping=None, trim=False):
         path = self.directory / f"{uuid4().hex}.sqlite"
         try:
-            dataset = ingest(path, files, table_name, mapping)
+            dataset = ingest(path, files, table_name, mapping, trim)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
         self.replace(dataset)
+
+    def sql_preview(self, statement):
+        if isinstance(statement, str) and statement in self.preview_cache:
+            self.preview_cache.move_to_end(statement)
+            return self.preview_cache[statement]
+        references = validate(self.dataset, statement)
+        result = {"references": references, "result": execute(self.dataset, statement)}
+        if len(json.dumps(result)) <= 64_000:
+            self.preview_cache[statement] = result
+            while len(self.preview_cache) > 8:
+                self.preview_cache.popitem(last=False)
+        return result
 
     def data(self):
         self.last_access = monotonic()
@@ -160,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
             self.error(403, "Use the local QueryPilot address.")
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers", "/api/join-check", "/api/investigate", "/api/analytics-rows", "/api/import-preview"}:
+        if path not in {"/api/query", "/api/dataset", "/api/sample", "/api/remove", "/api/csv-headers", "/api/join-check", "/api/investigate", "/api/analytics-rows", "/api/sql-preview", "/api/import-preview"}:
             self.error(404, "This action is unavailable.")
             return
         try:
@@ -172,6 +203,15 @@ class Handler(BaseHTTPRequestHandler):
             with self.workspace.lock:
                 if path == "/api/query":
                     self.ask(payload)
+                    return
+                if path == "/api/sql-preview":
+                    dataset = self.workspace.dataset
+                    if not dataset or payload.get("dataset") != dataset.path.stem:
+                        self.error(409, "The active dataset changed. Reopen the SQL editor.")
+                        return
+                    statement = payload.get("sql")
+                    self.workspace.last_access = monotonic()
+                    self.send_json(self.workspace.sql_preview(statement))
                     return
                 if path == "/api/analytics-rows":
                     dataset = self.workspace.dataset
@@ -196,11 +236,25 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_json(execute(dataset, sql))
                         return
                     projection = ", ".join(map(quote, names))
-                    predicate = " AND ".join(f"typeof({quote(field)}) IN ('integer', 'real')" for field in fields)
+                    matches = payload.get("matches")
+                    if matches is not None:
+                        if (not isinstance(matches, list) or len(matches) != len(fields)
+                                or any(value is not None and not isinstance(value, (str, int, float)) for value in matches)):
+                            raise ValueError("Invalid chart selection.")
+                        predicate = " AND ".join(f"{quote(field)} IS ?" for field in fields)
+                    else:
+                        predicate = " AND ".join(f"typeof({quote(field)}) IN ('integer', 'real')" for field in fields)
+                    if "months" in payload:
+                        months, date = payload["months"], payload.get("date")
+                        if (matches is None or date not in names or not isinstance(months, list)
+                                or len(months) != 2 or not all(isinstance(m, str) for m in months)):
+                            raise ValueError("Invalid date selection.")
+                        predicate += f" AND typeof({quote(date)})='text' AND strftime('%Y-%m', {quote(date)}) IN (?, ?)"
+                        matches = matches + months
                     sql = f"SELECT {projection} FROM {quote(table['name'])} WHERE {predicate}"
                     self.workspace.last_access = monotonic()
-                    validate(dataset, sql)
-                    self.send_json(execute(dataset, sql))
+                    validate(dataset, sql, matches or ())
+                    self.send_json(execute(dataset, sql, matches or ()))
                     return
                 if path == "/api/investigate":
                     dataset = self.workspace.dataset
@@ -247,11 +301,15 @@ class Handler(BaseHTTPRequestHandler):
                     if table_name is not None and not isinstance(table_name, str):
                         raise ValueError("The CSV table name must be text.")
                     if path == "/api/import-preview":
+                        if "expected_dataset" in payload and (not self.workspace.dataset or
+                                payload["expected_dataset"] != self.workspace.dataset.path.stem):
+                            self.error(409, "Active data changed. Reload before comparing.")
+                            return
                         joins = payload.get("joins", [])
                         if not isinstance(joins, list) or len(joins) > 12 or any(not isinstance(join, dict) for join in joins):
                             raise ValueError("Invalid saved join list.")
                         with TemporaryDirectory(dir=self.workspace.directory) as stage:
-                            candidate = ingest(Path(stage) / "preview.sqlite", entries, table_name, payload.get("mapping"))
+                            candidate = ingest(Path(stage) / "preview.sqlite", entries, table_name, payload.get("mapping"), payload.get("trim") is True)
                             checks = []
                             for definition in joins:
                                 try:
@@ -259,13 +317,19 @@ class Handler(BaseHTTPRequestHandler):
                                     checks.append(stats)
                                 except (ValueError, QueryError, PolicyError) as error:
                                     checks.append({"error": str(error)})
-                            self.send_json({"candidate": candidate.metadata(), "checks": checks})
+                            metrics = payload.get("metrics", [])
+                            if not isinstance(metrics, list) or len(metrics) > 16 or any(
+                                    not isinstance(item, dict) for item in metrics):
+                                raise ValueError("Invalid metric list.")
+                            impact = [{"before": impact_value(self.workspace.dataset, item),
+                                       "after": impact_value(candidate, item)} for item in metrics]
+                            self.send_json({"candidate": candidate.metadata(), "checks": checks, "impact": impact})
                         return
                     expected = payload.get("expected_dataset")
                     if expected is not None and (not self.workspace.dataset or self.workspace.dataset.path.stem != expected):
                         self.error(409, "The active dataset changed after the preview. Upload again to review the replacement.")
                         return
-                    self.workspace.upload(entries, table_name, payload.get("mapping"))
+                    self.workspace.upload(entries, table_name, payload.get("mapping"), payload.get("trim") is True)
                 self.send_json(self.workspace.data())
         except UnicodeError:
             self.error(400, "Save the upload as UTF-8 CSV and try again.")

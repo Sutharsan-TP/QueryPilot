@@ -20,10 +20,15 @@
         </div>
         <div class="dataset-actions">
           <label class="side-button upload" for="file-picker">↑ Upload data</label>
-          <input id="file-picker" type="file" accept=".sqlite,.sqlite3,.db,.csv" multiple>
+          <input id="file-picker" type="file" accept=".sqlite,.sqlite3,.db,.csv,.xlsx" multiple>
           <button class="side-button" id="load-sample" type="button">Use sample</button>
         </div>
-        <div class="file-caption">SQLite or CSV · 12 MB total · Import options in Settings</div>
+        <div class="file-caption">SQLite, CSV or Excel · 12 MB total · Import options in Settings</div>
+        <div class="recovery-box">
+          <label><input type="checkbox" id="keep-source"> Keep uploads on this device</label>
+          <small id="revision-status" role="status">Temporary uploads</small>
+          <button id="undo-source" type="button" class="download-button" hidden>Restore previous upload</button>
+        </div>
         <button class="plain-side" id="remove-dataset" type="button" hidden>Remove dataset</button>
       </section>
       <section class="side-section schema-section">
@@ -49,17 +54,17 @@
           <a href="#querypilot">QueryPilot</a>
           <a href="#analytics">Analytics</a>
           <a href="#library">Library</a>
-          <a href="#reports">Reports</a>
+          <a href="#canvas">Canvas</a><a href="#reports">Reports</a><a href="#workflows">Workflows</a><a href="#scenarios">Scenarios</a>
         </nav>
 
-      <button id="preferences">⚙ &nbsp; Settings</button>
+      <div id="rail-favourites"></div><button id="preferences">⚙ &nbsp; Settings</button>
     </aside>
     <div class="app">
       <header class="topbar">
         <button id="rail-toggle" aria-controls="studio-rail" aria-label="Toggle sidebar">☰</button>
-        <strong id="project-name"></strong>
-        <a class="ask-shortcut" href="#querypilot">Ask QueryPilot <kbd>Ctrl K</kbd></a>
-      </header>
+        <strong id="project-name"></strong><button id="open-switcher" type="button" class="download-button">Search or run <kbd>Ctrl K</kbd></button>
+        <a class="ask-shortcut" href="#querypilot">Ask QueryPilot</a>
+      <button id="focus-mode" type="button" class="download-button" aria-pressed="false">Focus</button></header>
       <div id="notification" class="notification" role="status" hidden></div>
       <main id="service-page" class="workspace service-page">
         <header><small>QueryPilot Workplace</small><h1 id="service-title" tabindex="-1">Workplace home</h1><p id="service-help"></p></header>
@@ -109,7 +114,7 @@
                 <div class="panel-label"><span class="panel-icon" aria-hidden="true">◈</span><h2 id="result-title">Your answer</h2></div>
                 <span id="result-status" class="status-pill">Ready</span>
               </div>
-              <div class="result-body">
+              <div class="result-body"><div id="answer-checks"></div>
                 <div class="answer-panel">
                   <p id="answer" aria-live="polite">Run a question to see the answer and its supporting rows.</p>
                 </div>
@@ -168,7 +173,7 @@
             <section class="card sql-card" aria-labelledby="sql-title">
               <div class="panel-heading">
                 <div class="panel-label"><span class="panel-icon code-icon" aria-hidden="true">&lt;/&gt;</span><h2 id="sql-title">Generated SQL</h2></div>
-                <button class="link-button" id="copy-sql" type="button" disabled>Copy</button>
+                <button class="link-button" id="copy-sql" type="button" disabled>Copy</button><button type="button" id="edit-sql" class="link-button">Edit SQL</button>
               </div>
               <pre tabindex="0"><code id="sql">-- SQL will appear here</code></pre>
               <div class="sql-footer"><span id="validation">Validation pending</span><span id="execution">Execution pending</span></div>
@@ -179,11 +184,43 @@
       </main>
     </div>
   </div>
+  <dialog id="sql-editor" aria-labelledby="sql-editor-title">
+    <div class="panel-heading"><h2 id="sql-editor-title">Read-only SQL editor</h2><form method="dialog"><button class="link-button">Close</button></form></div>
+    <form id="sql-editor-form" class="dialog-body">
+      <label for="sql-editor-input">SQL query</label>
+      <textarea id="sql-editor-input" rows="7" maxlength="12000" required></textarea>
+      <button class="primary-button">Validate and run</button>
+      <div id="sql-editor-output" aria-live="polite"></div>
+    </form>
+  </dialog>
+  <dialog id="sample-guide" aria-labelledby="sample-guide-title">
+    <div class="panel-heading"><h2 id="sample-guide-title">Explore the retail sample</h2><form method="dialog"><button class="link-button">Close</button></form></div>
+    <div class="dialog-body"><ol><li>Open the retail project.</li><li>Run the analyst in Workflows.</li><li>Approve a result and open it in Reports.</li></ol><button id="guide-launch" type="button" class="primary-button">Open sample</button></div>
+  </dialog>
+  <dialog id="quick-switcher" aria-labelledby="switcher-heading">
+    <div class="panel-heading"><h2 id="switcher-heading">Quick switcher</h2><form method="dialog"><button class="link-button">Close</button></form></div>
+    <div class="dialog-body"><input id="switcher-search" type="search" aria-label="Find projects, questions, and reports" placeholder="Find projects, questions, and reports"><div id="switcher-results"></div></div>
+  </dialog>
+  <dialog id="replacement-review" aria-labelledby="replacement-heading">
+    <div class="panel-heading"><h2 id="replacement-heading">Review data replacement</h2></div>
+    <div id="replacement-content" class="dialog-body"></div>
+    <form method="dialog" class="dialog-body save-actions"><button value="cancel" class="link-button" autofocus>Keep current data</button><button value="replace" class="primary-button">Replace dataset</button></form>
+  </dialog>
+  <dialog id="report-preview" aria-labelledby="report-preview-heading">
+    <div class="panel-heading"><h2 id="report-preview-heading">Report preview</h2><form method="dialog"><button class="link-button">Close</button></form></div>
+    <div id="report-preview-content" class="dialog-body"></div>
+  </dialog>
   <dialog id="preferences-dialog" aria-label="Settings">
     <div class="panel-heading"><h2>Settings</h2><form method="dialog"><button class="link-button">Done</button></form></div>
     <div class="dialog-body studio-settings">
       <h3>Preferences</h3>
-      <label>Appearance<select id="appearance"><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      <details><summary>Project activity &amp; diagnostics</summary>
+        <p>Upload history is local to this browser or Windows profile. Clearing app storage deletes it. Saved results and questions are stored separately.</p>
+        <div id="activity-list"></div>
+        <button id="diagnostics" type="button" class="download-button">Save technical summary</button>
+        <small>Version, display settings and feature availability only. No files, queries or results.</small>
+      </details>
+      <label>Appearance<select id="appearance"><option value="system">System</option><option value="graphite">Graphite</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
               <label class="mode-switch"><span>Planner</span>
           <select id="mode" aria-label="Planner mode">
             <option value="offline">Offline</option>
@@ -193,7 +230,7 @@
         </label>
 
       <section id="desktop-updates" hidden><h3>Windows updates</h3><p id="update-status" role="status"></p><button type="button" id="check-update" class="download-button">Check for updates</button> <button type="button" id="install-update" class="primary-button" hidden>Open installer</button></section>
-      <details><summary>CSV import options</summary>        <div class="preset-controls">
+      <details><summary>Import options</summary><label>Trim whitespace from CSV and Excel cells<input type="checkbox" id="trim-import"></label>        <div class="preset-controls">
           <label for="csv-preset">CSV import preset</label>
           <select id="csv-preset"><option value="">No preset</option></select>
           <button id="save-preset" class="plain-side" type="button" hidden>Save current CSV as preset</button>
@@ -233,7 +270,7 @@
         <label>Table<select id="analytics-table" required></select></label>
         <label><span id="analytics-measure-label">Measure</span><select id="analytics-measure"></select></label>
         <label><span id="analytics-group-label">Break down by</span><select id="analytics-group" required></select></label>
-        <label>Chart type<select id="analytics-type"><option value="bar">Bars</option><option value="line">Trend line</option><option value="scatter">Scatterplot</option><option value="histogram">Histogram</option><option value="stacked">Stacked bars</option></select></label>
+        <label>Chart type<select id="analytics-type"><option value="bar">Bars</option><option value="line">Trend line</option><option value="area">Area trend</option><option value="donut">Donut</option><option value="waterfall">Waterfall</option><option value="heatmap">Heatmap</option><option value="box">Box plot</option><option value="treemap">Treemap</option><option value="scatter">Scatterplot</option><option value="histogram">Histogram</option><option value="stacked">Stacked bars</option></select></label>
         <button class="primary-button">Build chart</button>
       </form>
       <p class="analytics-status" id="analytics-status" role="status"></p>
@@ -279,6 +316,8 @@
   <dialog id="metric-dialog" aria-labelledby="metric-title">
     <div class="panel-heading"><h2 id="metric-title">Define metric</h2></div>
     <form id="metric-form" class="dialog-body save-form">
+      <label for="metric-library">Project metrics</label><select id="metric-library"></select>
+      <button type="button" class="link-button" id="forget-metric" hidden>Delete definition</button>
       <label for="metric-name">Metric name</label><input id="metric-name" maxlength="100" required placeholder="e.g. Net revenue">
       <label for="metric-table">Table</label><select id="metric-table" required></select>
       <label for="metric-operation">Calculation</label>
@@ -292,6 +331,7 @@
       <div class="save-actions">
         <button id="cancel-metric" class="link-button" type="button">Cancel</button>
         <button class="primary-button" type="submit">Preview metric</button>
+        <button class="download-button" type="button" id="save-definition">Save definition</button>
       </div>
     </form>
   </dialog>

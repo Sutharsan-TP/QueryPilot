@@ -10,13 +10,14 @@ import subprocess
 import sys
 import tempfile
 import threading
+from http.client import HTTPException
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from app import Handler, Workspace
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 ORIGIN = "https://github.com/Sutharsan-TP/QueryPilot"
 RELEASE_API = "https://api.github.com/repos/Sutharsan-TP/QueryPilot/releases/latest"
 INSTALLER = "QueryPilot-Setup.exe"
@@ -43,6 +44,28 @@ def latest_update():
         if asset.get("browser_download_url") == url and re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
             return tag, url, digest[7:]
     raise ValueError("The release is missing a verified Windows installer.")
+
+
+def download_installer(url, installer, digest):
+    """Only expose the executable after a complete, verified download."""
+    partial = installer.with_suffix(".part")
+    try:
+        checksum = hashlib.sha256()
+        size = 0
+        with urlopen(url, timeout=20) as response, partial.open("wb") as output:
+            while chunk := response.read(256 * 1024):
+                size += len(chunk)
+                if size > 150 * 1024 * 1024:
+                    raise ValueError("The installer exceeds the supported size.")
+                checksum.update(chunk)
+                output.write(chunk)
+        if not size or checksum.hexdigest() != digest:
+            raise ValueError("Incomplete or invalid download. Retry the update.")
+        partial.replace(installer)
+    except (HTTPException, OSError) as error:
+        raise ValueError("Download interrupted. Check your connection and retry.") from error
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 class DesktopHandler(Handler):
@@ -80,23 +103,13 @@ class DesktopHandler(Handler):
                 raise ValueError("The available update changed. Check again.")
             with tempfile.TemporaryDirectory(prefix="querypilot-update-", ignore_cleanup_errors=True) as directory:
                 installer = Path(directory) / INSTALLER
-                checksum = hashlib.sha256()
-                size = 0
-                with urlopen(url, timeout=20) as response, installer.open("wb") as output:
-                    while chunk := response.read(256 * 1024):
-                        size += len(chunk)
-                        if size > 150 * 1024 * 1024:
-                            raise ValueError("The installer exceeds the supported size.")
-                        checksum.update(chunk)
-                        output.write(chunk)
-                if checksum.hexdigest() != digest:
-                    raise ValueError("The installer checksum did not match GitHub.")
+                download_installer(url, installer, digest)
                 # NSIS runs from its temporary copy; this thread keeps the
                 # original installer available until setup exits.
                 process = subprocess.Popen([str(installer)])
                 self.send_json({"started": True})
                 process.wait()
-        except (OSError, ValueError) as error:
+        except (OSError, HTTPException, ValueError) as error:
             self.error(502, str(error))
         finally:
             self.update_lock.release()
@@ -105,8 +118,9 @@ class DesktopHandler(Handler):
 def main():
     if "--verify-bundle" in sys.argv:
         from app import STATIC
-        assert (STATIC / "index.html").is_file()
-        assert (STATIC / "ui.js").is_file()
+        for asset in ("index.html", "ui.js", "styles.css", "period.mjs"):
+            if not (STATIC / asset).read_bytes():
+                raise RuntimeError(f"Missing bundled asset: {asset}")
         return
     import webview
     data = Path(os.environ["LOCALAPPDATA"]) / "QueryPilot"

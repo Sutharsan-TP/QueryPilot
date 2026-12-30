@@ -12,7 +12,7 @@ python -B app.py
 
 Open [QueryPilot on this computer](http://127.0.0.1:8765). Use `python -B app.py --port 8766` if port 8765 is occupied. The default edition uses the Python standard library and starts with the synthetic retail dataset loaded.
 
-Upload a standalone SQLite database (`.sqlite`, `.sqlite3`, or `.db`) or up to eight UTF-8 CSVs with headers and a combined limit of 12 MB. For a database using write-ahead logging, export a standalone copy before uploading. The app opens a temporary copy. CSV headers are normalized and the schema retains the original names. Empty CSV fields become SQL NULL. Uploaded files are removed on replacement, removal, one hour of inactivity, or normal server shutdown. Run history lives in the current browser tab and resets when the dataset changes or the page reloads.
+Upload a standalone SQLite database (`.sqlite`, `.sqlite3`, or `.db`) or up to eight UTF-8 CSVs with headers and a combined limit of 12 MB. For a database using write-ahead logging, export a standalone copy before uploading. The app opens a temporary copy. CSV headers are normalized and the schema retains the original names. Empty CSV fields become SQL NULL. Server working copies are removed on replacement, removal, one hour of inactivity, or normal server shutdown. Run history lives in the current browser tab and resets when the dataset changes or the page reloads.
 
 ### Save and rerun a question
 
@@ -30,7 +30,7 @@ The browser stores the name, question, SQL, and schema references. It stores res
 3. Select the preset and upload this week's CSV. Review the column mappings, especially any renamed headers. The preset retains expected types and stops the import if a required mapping is missing or an incoming numeric column contains incompatible values. The previous dataset stays active if the import fails.
 4. Click **Run saved query**, then **Compare periods**. The comparison uses complete returned results before any display filters and shows absolute and percentage changes, plus categories that appeared or disappeared. Percentage change is unavailable for a zero or missing baseline.
 
-Presets and snapshots stay in the same browser profile and local app address. A snapshot stores the displayed metric values and group labels, while CSV files remain temporary. These features use no model calls.
+Presets and snapshots stay in the same browser profile and local app address. A snapshot stores the displayed metric values and group labels, while CSV files remain temporary by default. These features use no model calls.
 
 ### Reviewed metrics, follow-up filters, and dashboard
 
@@ -135,3 +135,19 @@ as an asset on a stable GitHub release tagged with that version (for example,
 v0.2.0). Settings checks the latest stable release and verifies the downloaded
 installer against the SHA-256 digest returned by GitHub. Close QueryPilot
 before continuing with an upgrade installer.
+
+
+### Local project recovery and review
+
+In Data, enable **Keep uploads on this device** before importing. QueryPilot saves the latest two successful uploads including mappings in IndexedDB in this profile at this local address. These copies are not encrypted by QueryPilot. Use one active tab per server. Reopen the project to restore its file after a restart. Restore previous upload goes through the replacement review. Turning retention off deletes both copies. Saved questions, charts and notes remain in local storage. Export a portable project for independent backup before clearing app data or changing devices. Version 2 includes metric definitions and accepts version 1 imports. Upload history stays on this device.
+
+Save definitions in the metric editor. Data lists dependencies by table. The replacement review calculates each metric across all rows, without grouping, and compares current and incoming values. Reports keep saved results until refreshed. Open See calculation to inspect evidence or freeze a chart. Investigate change supports monthly counts and totals with a bounded source-row preview.
+
+Settings can export a technical summary locally. No diagnostic data is submitted. The Windows build runs the new installer with `/S /VERIFYONLY` to extract the executable in a temporary directory and verify packaged assets. Only use that flag on builds that support it. Before releasing, run the unit tests and build the Windows installer. Test installation and upgrade in a disposable Windows profile, relaunch a retained project, check both themes at 100%, 125% and 150% scaling, then compare page preview with Print to PDF.
+
+
+### Workspace overview
+
+Use Ctrl+K to search projects and jump to workspace actions. Canvas lays out charts pinned to Reports, with drag reordering and keyboard-accessible move and resize controls. Workflows runs a table profile and one validated metric locally. Review the actual execution trace and approve the result to pin it. Scenario Lab calculates the effect of changes in unit price and volume without altering your data.
+
+Excel import supports standard .xlsx workbooks with one to eight worksheets. Use the first row for headers. Excel date serials remain numeric and formulas use their saved values. Save date columns as ISO text or CSV when using time-series analytics. Settings can trim cell whitespace at import. The SQL editor validates read-only queries through the same SQLite policy used by the planner.

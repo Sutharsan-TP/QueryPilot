@@ -42,7 +42,7 @@ try {
   const stored = JSON.parse(localStorage.getItem(projectsKey));
   if (Array.isArray(stored) && stored.length) projects = stored;
   currentProject = projects.find(item => item.id === sessionStorage.getItem("querypilot.active")) || projects[0];
-  document.documentElement.dataset.appearance = localStorage.getItem("querypilot.theme") || "light";
+  applyTheme(localStorage.getItem("querypilot.theme") || "system");
 } catch {
   notify("Browser storage is unavailable.", true);
 }
@@ -182,6 +182,7 @@ function setExamples() {
 
 function setDataset(data) {
   dataset = data.dataset;
+  if (document.body.dataset.service === "data") renderLineage();
   mode.querySelector('option[value="model"]').disabled = !data.model;
   if (!data.model && mode.value === "model") mode.value = "offline";
   get("engine").textContent = data.engine;
@@ -224,6 +225,7 @@ function setDataset(data) {
   render([]);
   if (openedQuestion) showSavedSql();
   if (get("analytics-form")) mountAnalytics();
+  if (document.body.dataset.service === "workflows") renderWorkflows(get("service-content"));
 }
 
 function setView(chart) {
@@ -344,6 +346,8 @@ function render(events, waiting = false) {
     timeline.append(item);
   }
   get("results").setAttribute("aria-busy", String(waiting && !finished));
+  get("answer-checks").replaceChildren();
+  if (finished && final) renderAnswerChecks(final, events);
   get("result-status").dataset.status = status;
   get("result-status").textContent = labels[status];
   const sources = new Set(final?.status === "completed" ? final.references?.map(([table]) => table) : []);
@@ -435,9 +439,14 @@ function renderSavedQuestions() {
   }
   const search = get("search-saved").value.trim().toLowerCase();
   const matches = savedQuestions.filter((entry) =>
-    [entry.name, entry.question, entry.definition, ...(entry.tags || [])].some((text) => text?.toLowerCase().includes(search)));
+    [entry.name, entry.question, entry.definition, entry.folder, ...(entry.tags || [])].some((text) => text?.toLowerCase().includes(search)));
   if (!matches.length) list.append(element("p", "No saved questions match.", "side-empty"));
-  for (const entry of matches) {
+  let activeFolder;
+  for (const entry of matches.sort((a,b) => (a.folder || "").localeCompare(b.folder || ""))) {
+    if (entry.folder && entry.folder !== activeFolder) {
+      activeFolder = entry.folder;
+      list.append(element("h3",activeFolder,"library-folder"));
+    }
     const item = button(entry.name, () => { if (!busy) { location.hash = "querypilot"; showService(); selectSaved(entry); } });
     item.setAttribute("aria-current", String(entry === openedQuestion));
     if (entry.verified) item.append(element("small", "Reviewed SQL"));
@@ -456,7 +465,17 @@ function renderSavedQuestions() {
         if (openedQuestion === entry) openedQuestion = updated;
       } catch (error) { notify(error.message, true); }
     }, "plain-side");
-    list.append(item, tags);
+    const folder = button("Folder", () => {
+      if (busy) return;
+      const name = prompt("Move to folder. Leave blank to clear.", entry.folder || "");
+      if (name === null) return;
+      const updated = {...entry, folder:name.trim().slice(0,60)};
+      try {
+        persistQuestions(savedQuestions.map(item => item === entry ? updated : item));
+        if (openedQuestion === entry) openedQuestion = updated;
+      } catch (error) { notify(error.message,true); }
+    },"plain-side");
+    list.append(item, tags, folder);
   }
 }
 
@@ -543,6 +562,15 @@ async function switchDataset(path, payload, onError = (error) => notify(error.me
     rememberDataset(result.dataset);
     if (!openedQuestion) questionInput.value = "";
     notify(result.dataset?.warnings.join(" ") || "");
+    if (get("keep-source").checked) {
+      try {
+        displayRevision(path === "/api/dataset"
+          ? await archiveSource(body, result.dataset)
+          : await revisionStore(currentProject, () => ({version:1})));
+      } catch {
+        notify("Active data changed but local history could not be updated. Clear local copies before reopening.", true);
+      }
+    }
     return true;
   } catch (error) {
     notify();
@@ -695,6 +723,7 @@ async function refreshDashboard() {
 get("define-metric").addEventListener("click", () => {
   if (busy || !dataset) return;
   get("metric-form").reset();
+  populateDefinitions();
   get("metric-table").replaceChildren(...dataset.tables.map((table) => new Option(table.name)));
   refreshMetricFields(true);
   get("metric-dialog").showModal();
@@ -706,8 +735,7 @@ get("metric-form").addEventListener("submit", (event) => {
   event.preventDefault();
   const name = get("metric-name").value.trim();
   if (!name) return;
-  const metric = Object.fromEntries(["table", "operation", "measure", "subtract", "group"]
-    .map((field) => [field, get("metric-" + field).value]));
+  const metric = metricFields();
   get("metric-dialog").close();
   ask(name, false, null, metric);
 });
@@ -1050,13 +1078,20 @@ get("file-picker").addEventListener("change", (event) => {
   }
   switchDataset("/api/dataset", async () => ({
     ...(files.length === 1 && /\.csv$/i.test(files[0].name) && tableName ? {table_name: tableName} : {}),
+    trim:get("trim-import").checked,
     files: await Promise.all(files.map(async (file) => ({
       name: file.name, data: base64(new Uint8Array(await file.arrayBuffer())),
     }))),
   }));
 });
-get("load-sample").addEventListener("click", () => switchDataset("/api/sample", {}));
-get("remove-dataset").addEventListener("click", () => switchDataset("/api/remove", {}));
+get("load-sample").addEventListener("click", () => {
+  if (!get("keep-source").checked || confirm("Replace the source and erase local upload history for this project?"))
+    switchDataset("/api/sample", {});
+});
+get("remove-dataset").addEventListener("click", () => {
+  if (confirm("Remove the active dataset and local upload copies? Saved results will remain."))
+    switchDataset("/api/remove", {});
+});
 get("repair-demo").addEventListener("click", () => {
   if (busy || !dataset?.sample) return;
   mode.value = "offline";
@@ -1076,9 +1111,7 @@ get("search-saved").addEventListener("input", renderSavedQuestions);
 document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k" && !document.querySelector("dialog[open]")) {
     event.preventDefault();
-    location.hash = "querypilot";
-    showService();
-    questionInput.focus();
+    showQuickSwitcher();
   }
 });
 get("copy-sql").addEventListener("click", async () => {
@@ -1117,7 +1150,22 @@ async function initialize() {
   renderPresets();
   setBusy(true);
   try {
-    const data = await json(await fetch("/api/dataset"));
+    let data = await json(await fetch("/api/dataset"));
+    try {
+      const record = await revisionStore(currentProject);
+      displayRevision(record);
+      const saved = record?.current;
+      if (currentProject.sourceId !== data.dataset?.id) {
+        if (currentProject.sourceId === "retail") data = await json(await post("/api/sample", {}));
+        else if (saved && saved.id === (currentProject.revisionId || currentProject.sourceId)) {
+          data = await json(await post("/api/dataset", saved.body));
+          rememberDataset(data.dataset, saved.id);
+        }
+      }
+    } catch {
+      get("revision-status").textContent = "Recovery unavailable";
+      notify("Local recovery unavailable. Reconnect your file in Data.", true);
+    }
     if (currentProject.sourceId === undefined && currentProject.id === "default") rememberDataset(data.dataset);
     if (currentProject.sourceId !== data.dataset?.id) data.dataset = null;
     setDataset(data);
@@ -1128,6 +1176,14 @@ async function initialize() {
     setBusy(false);
   }
   if (dataset?.sample && location.hash === "#querypilot") await ask(sampleQuestion);
+  try {
+    const pending = JSON.parse(sessionStorage.getItem("querypilot.open-item"));
+    sessionStorage.removeItem("querypilot.open-item");
+    if (pending?.project === currentProject.id && location.hash === "#" + pending.route) {
+      if (pending.route === "querypilot" && savedQuestions[pending.itemIndex]) selectSaved(savedQuestions[pending.itemIndex]);
+      if (pending.route === "reports") focusReport(pending.itemIndex);
+    }
+  } catch { /* Opening the project does not depend on a saved destination. */ }
 }
 
 
@@ -1181,7 +1237,20 @@ function showInvestigation(report, options) {
   }
   picker.addEventListener("change", updateScenario);
   updateScenario();
-  scenario.append(label, picker, impact);
+  const proof = element("div", undefined, "table-wrap");
+  const inspect = button("Inspect matching rows", async () => {
+    const item = report.groups[Number(picker.value)];
+    inspect.disabled = picker.disabled = true;
+    try {
+      const rows = await json(await post("/api/analytics-rows", {dataset:dataset.id,
+        table:options.table, fields:[options.group], matches:[item.label], date:options.date, months:report.months}));
+      proof.replaceChildren(element("p", groupName(item) + " · " + rows.rows.length +
+        (rows.truncated ? " rows shown · preview limit reached" : " matching rows")), dataTable(rows));
+    } catch (error) { proof.textContent = error.message; }
+    finally { inspect.disabled = picker.disabled = false; }
+  }, "download-button");
+  picker.addEventListener("change", () => proof.replaceChildren());
+  scenario.append(label, picker, impact, inspect, proof);
   const wrap = element("div", undefined, "table-wrap");
   wrap.append(dataTable({columns:[options.group, options.before, options.after, "Contribution"],
     rows:report.groups.map(g => [groupName(g), g.before, g.after, g.delta])}));
@@ -1199,6 +1268,10 @@ function openInvestigation(metric) {
   clearInvestigation();
   get("inv-form").reset();
   get("inv-table").replaceChildren(...dataset.tables.map(t => new Option(t.name)));
+  if (metric && !dataset.tables.some(table => table.name === metric.table)) {
+    alert("Reconnect the chart’s source table to investigate this change.");
+    return;
+  }
   if (metric) get("inv-table").value = metric.table;
   investigationColumns();
   if (metric) {
@@ -1233,12 +1306,16 @@ get("inv-form").addEventListener("submit", async event => {
   }
 });
 
+const canvasHistory = {back:[], forward:[]};
 const services = {
   home: ["Recent projects", "Choose where to start."],
   data: ["Data center", "Upload files, inspect tables, and check data quality."],
   querypilot: ["QueryPilot", "Ask questions and investigate changes in your data."],
   analytics: ["Analytics", "Build a chart from your active dataset and explore the values behind it."],
   library: ["Question library", "Reopen saved questions and revisit recent runs."],
+  canvas: ["Dashboard canvas", "Arrange and resize charts."],
+  workflows: ["Workflows", "Run a local analysis across a dataset."],
+  scenarios: ["Scenario Lab", "Explore how changes to inputs affect revenue."],
   reports: ["Reports", "Open your pinned metrics, refresh their values, or print a dashboard."]
 };
 const dataTools = [get("dataset-tools"), document.querySelector(".schema-section")];
@@ -1295,9 +1372,15 @@ function showService() {
   get("service-help").textContent = services[key][1];
   if (key === "home") renderProjects(content);
   if (key === "analytics") mountAnalytics();
-  if (key === "data") content.append(...dataTools);
+  if (key === "data") {
+    content.append(...dataTools);
+    renderLineage();
+  }
   if (key === "library") content.append(...libraryTools);
   if (key === "reports") renderReportCharts(content);
+  if (key === "canvas") renderCanvas(content);
+  if (key === "workflows") renderWorkflows(content);
+  if (key === "scenarios") renderScenarios(content);
   revealService(get(key === "querypilot" ? "analysis-page" : "service-page"),
     document.querySelector(".workspace-nav [aria-current]"), previousBounds);
   document.title = services[key][0] + " | QueryPilot Workplace";
@@ -1339,10 +1422,10 @@ function mountAnalytics() {
       ...fields.filter(field => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(field.type))
         .map(field => new Option("Sum " + field.name, field.name)));
     const scatter = chartType.value === "scatter";
-    const histogram = chartType.value === "histogram";
+    const histogram = ["histogram","box"].includes(chartType.value);
     const raw = scatter || histogram;
     get("analytics-group-label").textContent = scatter ? "X axis" : histogram ? "Numeric field"
-      : chartType.value === "line" ? "Date column" : "Break down by";
+      : ["line","area"].includes(chartType.value) ? "Date column" : "Break down by";
     get("analytics-measure-label").textContent = scatter ? "Y axis" : "Measure";
     measure.closest("label").hidden = histogram;
     if (chartType.value === "stacked") {
@@ -1360,7 +1443,7 @@ function mountAnalytics() {
         measure.value = "profit";
       } else if (numeric.length > 1) measure.selectedIndex = 1;
     } else if (dataset.sample) measure.value = "revenue";
-    if (chartType.value === "line") {
+    if (["line","area"].includes(chartType.value)) {
       const date = fields.find(field => /date|time/i.test(field.name));
       if (date) group.value = date.name;
     }
@@ -1378,7 +1461,11 @@ function mountAnalytics() {
     if (busy) return;
     const metric = {table: table.value, group: group.value, measure: measure.value,
       operation: measure.value ? "sum" : "count"};
-    const title = measure.selectedOptions[0].text + " by " + metric.group;
+    if (!group.value || (chartType.value === "scatter" && !measure.value)) {
+      status.textContent = "Choose numeric fields available in this table.";
+      return;
+    }
+    const title = (measure.selectedOptions[0]?.text || "Rows") + " by " + metric.group;
     const controls = [...form.querySelectorAll("select")];
     controls.forEach(control => { control.disabled = true; });
     setBusy(true);
@@ -1390,9 +1477,17 @@ function mountAnalytics() {
         const result = await json(await post("/api/analytics-rows", {dataset:dataset.id, table:table.value, fields, stacked:true}));
         const chart = {type:"stacked", title:`Row count by ${fields.join(" and ")}`, source:dataset.name,
           result, created:new Date().toISOString()};
-        if (renderStacked(chart, output, status)) {
+        if (renderStacked(chart, output, status, {table:table.value, fields})) {
           output.append(button("Pin chart to Reports", () => pinAnalyticsChart(chart, status), "download-button analytics-pin"));
         }
+        return;
+      }
+      if (chartType.value === "box") {
+        const result = await json(await post("/api/analytics-rows", {dataset:dataset.id, table:table.value, fields:[group.value]}));
+        const index = result.columns.indexOf(group.value.slice(0,150));
+        const chart = {type:"box",title:group.value + " distribution",source:dataset.name,
+          result:{...result,columns:[group.value],rows:result.rows.map(row => [row[index]])}};
+        if (showAnalyticsChart(chart,output,status)) output.append(button("Pin to Reports", () => pinAnalyticsChart(chart,status),"download-button"));
         return;
       }
       if (["scatter", "histogram"].includes(chartType.value)) {
@@ -1403,7 +1498,7 @@ function mountAnalytics() {
       }
       const final = (await fetchRun({question: "Build analytics chart", mode: "offline", metric})).at(-1);
       if (final.status !== "completed") throw new Error(final.detail || "Could not calculate this metric.");
-      const chart = {type: chartType.value, title, source: dataset.name, result: final.result, metric};
+      const chart = {type: chartType.value, title, source: dataset.name, result: final.result, metric, sql:final.sql};
       if (showAnalyticsChart(chart, output, status)) {
         output.append(button("Investigate a change", () => {
           location.hash = "querypilot";
@@ -1469,7 +1564,20 @@ function readReportCharts() {
 
 function renderReportCharts(container) {
   const section = element("section", undefined, "report-charts");
-  section.append(element("h2", "Pinned charts"), button("Print report", printPinnedReport, "download-button"));
+  const toolbar = element("div", undefined, "report-controls");
+  toolbar.append(button("Page preview", () => previewPinnedReport(false), "download-button"),
+    button("Presentation mode", () => previewPinnedReport(true), "download-button"),
+    button("Print report", printPinnedReport, "download-button"));
+  const titleKey = projectKey("querypilot.reportTitle");
+  const branding = element("input");
+  branding.value = localStorage.getItem(titleKey) || currentProject.name;
+  branding.setAttribute("aria-label","Printed report title");
+  branding.maxLength = 100;
+  toolbar.prepend(branding,button("Save title", () => {
+    localStorage.setItem(titleKey,branding.value.trim());
+    notify("Report title saved.");
+  },"download-button"));
+  section.append(element("h2", "Pinned charts"), toolbar);
   try {
     const charts = readReportCharts();
     if (!charts.length) section.append(element("p", "Pin a chart in Analytics to see it here."));
@@ -1504,10 +1612,14 @@ function renderReportCharts(container) {
         move.disabled = other < 0 || other >= charts.length;
         controls.append(move);
       }
-      controls.append(button("Edit finding", () => {
-        if (busy) return;
-        const note = prompt("Report finding", chart.note || "");
-        if (note !== null) changeReport(items => { items[index] = {...items[index], note:note.trim().slice(0, 1000)}; });
+      const note = element("textarea");
+      note.maxLength = 1000;
+      note.rows = 2;
+      note.value = chart.note || "";
+      note.setAttribute("aria-label", "Finding for " + chart.title);
+      note.placeholder = "Add a finding";
+      controls.append(note, button("Save finding", () => {
+        if (!busy) changeReport(items => { items[index] = {...items[index], note:note.value.trim()}; });
       }, "download-button"), button("Remove pinned chart", () => !busy && changeReport(items => {
         items.splice(index, 1);
       }), "download-button"));
@@ -1517,11 +1629,38 @@ function renderReportCharts(container) {
         try {
           const final = (await fetchRun({question:"Refresh report chart", mode:"offline", metric:chart.metric})).at(-1);
           if (final.status !== "completed") throw new Error(final.detail);
-          changeReport(items => { items[index] = {...chart, result:final.result, source:dataset.name, created:new Date().toISOString()}; });
+          changeReport(items => { items[index] = {...chart, result:final.result, sql:final.sql, source:dataset.name, refreshed:new Date().toISOString()}; });
         } catch (error) { status.textContent = error.message; }
         finally { setBusy(false); }
       }, "download-button"));
-      card.append(status, controls);
+      const title = element("input");
+      title.value = chart.title;
+      title.maxLength = 140;
+      title.setAttribute("aria-label", "Report section title");
+      controls.prepend(title, button("Rename", () => {
+        if (!busy && title.value.trim()) changeReport(items => { items[index].title = title.value.trim(); });
+      }, "download-button"));
+      const trace = element("details", undefined, "calculation");
+      const evidence = element("div", undefined, "table-wrap");
+      evidence.append(dataTable(chart.result));
+      trace.append(element("summary", chart.metric ? "See calculation" : "See saved evidence"),
+        element("p", [chart.source, chart.metric?.table, chart.metric?.operation, chart.metric?.measure,
+          chart.metric?.group, chart.title].filter(Boolean).join(" → ")));
+      if (chart.sql) trace.append(element("pre",chart.sql));
+      trace.append(evidence);
+      if (chart.metric) {
+        trace.append(button("Investigate change", () => openInvestigation(chart.metric), "download-button"),
+          button("Freeze as snapshot", () => !busy && changeReport(items => {
+            items[index].frozenMetric = chart.metric;
+            delete items[index].metric;
+          }), "download-button"));
+      } else if (chart.frozenMetric) {
+        trace.append(button("Enable refresh", () => !busy && changeReport(items => {
+          items[index].metric = chart.frozenMetric;
+          delete items[index].frozenMetric;
+        }), "download-button"));
+      }
+      card.append(status, trace, controls);
       section.append(card);
     }
   } catch {
@@ -1532,8 +1671,9 @@ function renderReportCharts(container) {
 
 function showAnalyticsChart(chart, output, status) {
   const {type, title, result} = chart;
+  if (["donut","waterfall","heatmap","treemap","box"].includes(type)) return renderExtraChart(chart, output, status);
   if (type === "stacked") return renderStacked(chart, output, status);
-  if (type !== "line") {
+  if (!["line","area"].includes(type)) {
     renderAnalytics(result, title, output, status);
     return Boolean(output.querySelector(".analytics-bars"));
   }
@@ -1589,6 +1729,14 @@ function showAnalyticsChart(chart, output, status) {
     else context.lineTo(x, y);
   }
   context.stroke();
+  if (type === "area") {
+    context.lineTo(right,bottom);
+    context.lineTo(left,bottom);
+    context.closePath();
+    context.fillStyle = "#16765b26";
+    context.fill();
+    context.fillStyle = "#254940";
+  }
   context.fillText(points[0].label, left, 272);
   context.textAlign = "right";
   context.fillText(points.at(-1).label, right, 272);
@@ -1608,7 +1756,8 @@ function storeProject(project) {
   localStorage.setItem(projectsKey, JSON.stringify(projects));
 }
 
-function rememberDataset(source) {
+function rememberDataset(source, revisionId = source?.id) {
+  currentProject.revisionId = revisionId || null;
   currentProject.sourceId = source?.id || null;
   currentProject.sourceName = source?.name || "";
   try {
@@ -1619,12 +1768,14 @@ function rememberDataset(source) {
   }
 }
 
-function enterProject(project) {
+function enterProject(project, route = "data", itemIndex = null) {
   if (busy) return;
   try {
     storeProject(project);
     sessionStorage.setItem("querypilot.active", project.id);
-    window.history.replaceState(null, "", "#data");
+    if (itemIndex === null) sessionStorage.removeItem("querypilot.open-item");
+    else sessionStorage.setItem("querypilot.open-item", JSON.stringify({project:project.id, route, itemIndex}));
+    window.history.replaceState(null, "", "#" + route);
     location.reload();
   } catch {
     notify("Enable browser storage to open projects.", true);
@@ -1635,12 +1786,21 @@ function listProjects() {
   const list = get("project-list");
   list.replaceChildren();
   const search = get("project-search").value.trim().toLowerCase();
-  for (const project of projects.filter(item => item.name.toLowerCase().includes(search))) {
+  for (const project of orderedProjects().filter(item => item.name.toLowerCase().includes(search))) {
     const row = button("", () => enterProject(project), "project-row");
     row.append(element("span", "", "project-icon"), element("strong", project.name),
       element("small", project.sourceName || "Add data"), element("span", "›"));
     const actions = element("div", undefined, "portable-project-row");
-    actions.append(row, button("Export", () => exportProject(project), "download-button"));
+    const star = button(project.favourite ? "★" : "☆", () => {
+      if (busy) return;
+      project.favourite = !project.favourite;
+      storeProject(project);
+      renderFavourites();
+      listProjects();
+    }, "download-button favourite");
+    star.setAttribute("aria-label", "Favourite " + project.name);
+    star.setAttribute("aria-pressed", String(Boolean(project.favourite)));
+    actions.append(row, star, button("Export", () => exportProject(project), "download-button"));
     list.append(actions);
   }
   if (!list.children.length) list.append(element("p", "No matching projects."));
@@ -1654,16 +1814,28 @@ function renderProjects(content) {
   };
   get("sample-project").onclick = async () => {
     if (busy) return;
-    if (dataset && !dataset.sample && !confirm("Opening the sample replaces the active upload. You can reconnect the original file later. Continue?")) return;
+    if (dataset && !dataset.sample && !get("keep-source").checked && !confirm("Opening the sample replaces the temporary upload. Continue?")) return;
     setBusy(true);
     try {
+      const existing = projects.find(item => item.id === "sample");
+      if (existing && existing.sourceId !== "retail") {
+        setBusy(false);
+        enterProject(existing);
+        return;
+      }
       const sample = await json(await post("/api/sample", {}));
       setBusy(false);
-      enterProject({id:"sample", name:"Retail sales", sourceId:sample.dataset.id, sourceName:"Retail sales"});
+      enterProject({id:"sample", name:"Retail sales", favourite:existing?.favourite,
+        sourceId:sample.dataset.id, sourceName:"Retail sales"});
     } catch (error) {
       notify(error.message, true);
       setBusy(false);
     }
+  };
+  get("sample-project").after(button("Sample walkthrough", () => get("sample-guide").showModal(),"download-button"));
+  get("guide-launch").onclick = () => {
+    get("sample-guide").close();
+    get("sample-project").click();
   };
   get("project-search").oninput = listProjects;
   get("import-project").onclick = () => get("project-file").click();
@@ -1688,9 +1860,10 @@ document.querySelector(".studio-rail").addEventListener("click", event => {
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") document.body.classList.remove("rail-open");
 });
-get("appearance").value = document.documentElement.dataset.appearance || "light";
+get("appearance").value = localStorage.getItem("querypilot.theme") || "system";
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => applyTheme(get("appearance").value));
 get("appearance").onchange = event => {
-  document.documentElement.dataset.appearance = event.target.value;
+  applyTheme(event.target.value);
   try { localStorage.setItem("querypilot.theme", event.target.value); }
   catch { notify("Appearance applies to this session only."); }
 };
@@ -1753,7 +1926,7 @@ function pinAnalyticsChart(chart, status) {
       return;
     }
     if (charts.length >= 8) throw new Error("Reports holds up to eight chart snapshots.");
-    localStorage.setItem(chartStorageKey, JSON.stringify([...charts, {...chart, created:chart.created || new Date().toISOString()}]));
+    localStorage.setItem(chartStorageKey, JSON.stringify([...charts, {...chart, id:chart.id || crypto.randomUUID(), created:chart.created || new Date().toISOString()}]));
     status.textContent = "Chart snapshot pinned to Reports.";
   } catch (error) {
     status.textContent = error.message || "Could not save the chart in this browser.";
@@ -1775,7 +1948,12 @@ function renderDistribution(type, result, fields, output, status) {
   const plot = element("div", undefined, type === "scatter" ? "scatter-plot" : "histogram-plot");
   plot.setAttribute("role", "group");
   plot.setAttribute("aria-label", title);
-  const evidence = element("section", undefined, "distribution-evidence");
+  const evidence = element("details", undefined, "distribution-evidence");
+  const evidenceBody = element("div", undefined, "inspector-body");
+  const evidenceLabel = element("summary", "Inspect selection");
+  evidence.append(evidenceLabel, evidenceBody);
+  evidenceBody.append(element("p", "Select a point or bin to see matching rows."));
+  evidence.open = matchMedia("(min-width: 900px)").matches;
 
   function addMark(label, matches, className) {
     const mark = button("", () => {
@@ -1783,10 +1961,12 @@ function renderDistribution(type, result, fields, output, status) {
       const selected = {...result, rows: matches};
       const table = element("div", undefined, "table-wrap");
       table.append(dataTable(selected));
-      evidence.replaceChildren(element("h3", label), table,
+      evidence.open = true;
+      evidenceBody.replaceChildren(element("h3", label), table,
         button("Pin selection to Reports", () => pinAnalyticsChart({
           type: "finding", title: title + " · " + label, source: dataset.name, result: selected
         }, pinStatus), "download-button analytics-pin"), pinStatus);
+      if (matchMedia("(max-width: 899px)").matches) evidenceLabel.focus();
     }, className);
     const pinStatus = element("p", undefined, "analytics-status");
     pinStatus.setAttribute("role", "status");
@@ -1843,33 +2023,65 @@ function renderDistribution(type, result, fields, output, status) {
     card.append(element("h2", title), plot,
       element("p", `${formatter.format(x.min)} to ${formatter.format(x.max)} · Equal-width bins`, "distribution-axis"));
   }
-  card.append(evidence);
-  output.append(card);
+  const layout = element("div", undefined, "chart-inspector-layout");
+  layout.append(card, evidence);
+  output.append(layout);
 }
 
 async function approveImport(body) {
   const joins = savedQuestions.filter(entry => entry.join).slice(0, 12);
-  const preview = await json(await post("/api/import-preview", {...body, joins:joins.map(entry => entry.join)}));
+  const charts = readReportCharts();
+  const tracked = [...definitions(), ...charts.filter(chart => chart.metric).map(chart => ({name:chart.title, metric:chart.metric}))];
+  const preview = await json(await post("/api/import-preview", {...body, expected_dataset:dataset.id, metrics:tracked.map(item => item.metric), joins:joins.map(entry => entry.join)}));
+  const review = get("replacement-review");
+  const content = get("replacement-content");
   const before = new Map(dataset.tables.map(table => [table.name, table]));
-  const lines = preview.candidate.tables.map(table => {
-    const old = before.get(table.name);
-    before.delete(table.name);
-    if (!old) return "New table: " + table.name;
-    const oldFields = new Map(old.columns.map(field => [field.name, field.type]));
-    const changed = table.columns.filter(field => oldFields.get(field.name) !== field.type).map(field => field.name);
-    const removed = old.columns.filter(field => !table.columns.some(item => item.name === field.name)).map(field => field.name);
-    const counts = old.count === null || table.count === null ? "" : ` · ${old.count} → ${table.count} rows`;
-    return table.name + counts + (changed.length ? " · added or changed: " + changed.join(", ") : "")
-      + (removed.length ? " · removed: " + removed.join(", ") : "");
-  });
-  for (const name of before.keys()) lines.push("Removed table: " + name);
+  const incoming = new Map(preview.candidate.tables.map(table => [table.name, table]));
+  const changes = [];
+  for (const name of new Set([...before.keys(), ...incoming.keys()])) {
+    const current = before.get(name), next = incoming.get(name);
+    const display = table => table ? table.count ?? "Unavailable" : "—";
+    const columns = new Map(current?.columns.map(field => [field.name, field.type]));
+    const added = (next?.columns || []).filter(field => columns.get(field.name) !== field.type).map(field => field.name);
+    const removed = (current?.columns || []).filter(field => !next?.columns.some(item => item.name === field.name)).map(field => field.name);
+    const summary = [added.length && "Added or changed: " + added.join(", "),
+      removed.length && "Removed: " + removed.join(", ")].filter(Boolean).join(" · ");
+    changes.push([name, display(current), display(next), summary || "—"]);
+  }
+  const table = element("div", undefined, "table-wrap");
+  table.append(dataTable({columns:["Table","Current rows","Incoming rows","Column changes"],rows:changes}));
+  content.replaceChildren(table);
+  if (preview.impact.length) {
+    const display = item => item?.error || (item?.value == null ? "—" : item.value.toLocaleString());
+    const rows = preview.impact.map(({before,after}, i) => {
+      const delta = Number.isFinite(before?.value) && Number.isFinite(after?.value)
+        ? (after.value - before.value).toLocaleString(undefined,{signDisplay:"exceptZero"}) : "—";
+      return [tracked[i].name, display(before), display(after), delta];
+    });
+    const wrap = element("div", undefined, "table-wrap");
+    wrap.append(dataTable({columns:["Metric · all rows","Current","Incoming","Change"],rows}));
+    content.append(element("h3","Metric impact"), wrap);
+  }
+  if (charts.length) content.append(element("p","Pinned results stay unchanged until refreshed. Snapshots keep their original data."));
   for (const [index, check] of preview.checks.entries()) {
-    if (check.error) lines.push(joins[index].name + ": " + check.error);
-    else if (check.duplicate || check.unmatched) {
-      lines.push(`${joins[index].name}: ${check.duplicate} rows with duplicate matches, ${check.unmatched} unmatched rows.`);
+    if (check.error || check.duplicate || check.unmatched) {
+      const warning = element("section", undefined, "replacement-warning");
+      warning.append(element("strong", joins[index].name), element("p", check.error ||
+        `${check.duplicate} rows with duplicate matches · ${check.unmatched} unmatched rows · ${check.extra_rows} extra join rows`));
+      content.append(warning);
     }
   }
-  return confirm("Review data replacement\n\n" + [...lines, ...preview.candidate.warnings].join("\n") + "\n\nReplace the active dataset?");
+  const affected = savedQuestions.filter(entry => entry.references.some(([table, column, type]) =>
+    !incoming.has(table) || (column && !incoming.get(table).columns.some(field => field.name === column && field.type === type))));
+  if (affected.length) {
+    const list = element("ul");
+    for (const entry of affected) list.append(element("li", entry.name));
+    content.append(element("h3", "Saved questions with changed source fields"), list);
+  }
+  for (const warning of preview.candidate.warnings) content.append(element("p", warning, "replacement-warning"));
+  review.returnValue = "cancel";
+  review.showModal();
+  return new Promise(resolve => review.addEventListener("close", () => resolve(review.returnValue === "replace"), {once:true}));
 }
 
 function storedProjectList(key, project) {
@@ -1882,7 +2094,8 @@ async function exportProject(project) {
     const source = project.id === currentProject.id && dataset &&
       confirm("Include a copy of the active dataset? Cancel exports the project metadata and saved results only.")
       ? await json(await fetch("/api/project-source?" + new URLSearchParams({dataset:dataset.id}))) : null;
-    const bundle = {format:"querypilot-project", version:1, name:project.name,
+    const bundle = {format:"querypilot-project", version:2, name:project.name,
+      metrics:storedProjectList("querypilot.metrics.v1", project),
       sourceName:project.sourceName, sample:project.sourceId === "retail", source,
       questions:storedProjectList("querypilot.saved-questions.v1", project),
       charts:storedProjectList("querypilot.reportCharts.v1", project)};
@@ -1901,18 +2114,24 @@ async function importProject(file) {
   try {
     if (file.size > 24 * 1024 * 1024) throw new Error("The project exceeds the 24 MB import limit.");
     const bundle = JSON.parse(await file.text());
-    if (bundle?.format !== "querypilot-project" || bundle.version !== 1 ||
+    if (bundle?.format !== "querypilot-project" || ![1,2].includes(bundle.version) ||
         typeof bundle.name !== "string" || !bundle.name.trim() ||
         !Array.isArray(bundle.questions) || bundle.questions.length > 100 ||
         !Array.isArray(bundle.charts) || bundle.charts.length > 8) {
       throw new Error("Choose a QueryPilot project export.");
+    }
+    const metrics = bundle.version === 2 ? bundle.metrics : [];
+    if (!Array.isArray(metrics) || metrics.length > 8 || metrics.some(item =>
+      typeof item?.name !== "string" || typeof item.metric?.table !== "string" ||
+      !["count","sum","average","difference"].includes(item.metric.operation))) {
+      throw new Error("Invalid project metric definitions.");
     }
     if (bundle.questions.some(entry => !entry || typeof entry.name !== "string" ||
         typeof entry.question !== "string" || typeof entry.sql !== "string" ||
         !Array.isArray(entry.references) || entry.references.some(ref => !Array.isArray(ref) || ref.length !== 3) ||
         (entry.tags && (!Array.isArray(entry.tags) || entry.tags.some(tag => typeof tag !== "string")))) ||
         bundle.charts.some(chart => !chart || typeof chart.title !== "string" ||
-          !["bar", "line", "finding", "stacked"].includes(chart.type) ||
+          !["bar","line","area","finding","stacked","donut","waterfall","heatmap","treemap","box"].includes(chart.type) ||
           !Array.isArray(chart.result?.columns) || !Array.isArray(chart.result?.rows) ||
           chart.result.rows.some(row => !Array.isArray(row)))) {
       throw new Error("The project contains invalid saved items.");
@@ -1924,6 +2143,7 @@ async function importProject(file) {
     const questionsKey = "querypilot.saved-questions.v1." + project.id;
     const chartsKey = "querypilot.reportCharts.v1." + project.id;
     try {
+      localStorage.setItem("querypilot.metrics.v1." + project.id, JSON.stringify(metrics));
       localStorage.setItem(questionsKey, JSON.stringify(bundle.questions));
       localStorage.setItem(chartsKey, JSON.stringify(bundle.charts));
       if (bundle.source || bundle.sample) {
@@ -1932,10 +2152,13 @@ async function importProject(file) {
           : await json(await post("/api/sample", {}));
         project.sourceId = data.dataset.id;
         project.sourceName = data.dataset.name;
+        if (bundle.source && confirm("Keep a local copy of this project’s dataset for automatic reopening?"))
+          await archiveSource({files:[bundle.source]}, data.dataset, project);
       }
       setBusy(false);
       enterProject(project);
     } catch (error) {
+      localStorage.removeItem("querypilot.metrics.v1." + project.id);
       localStorage.removeItem(questionsKey);
       localStorage.removeItem(chartsKey);
       throw error;
@@ -1947,7 +2170,7 @@ async function importProject(file) {
   }
 }
 
-function renderStacked(chart, output, status) {
+function renderStacked(chart, output, status, selectionQuery) {
   const {result, title} = chart;
   if (!result.rows.length || result.truncated) {
     status.textContent = result.truncated ? "Too many group combinations. Choose broader categories." : "No groups to chart.";
@@ -1965,14 +2188,42 @@ function renderStacked(chart, output, status) {
   const max = Math.max(...totals);
   const card = element("section", undefined, "analytics-card");
   card.append(element("h2", title));
-  const selected = element("p", "Select a segment to see its row count.", "analytics-status");
+  const selected = element("p", "Select a segment to inspect it.", "analytics-status");
+  const inspector = element("details", undefined, "distribution-evidence");
+  const heading = element("summary", "Inspect selection");
+  const evidence = element("div", undefined, "inspector-body");
+  inspector.append(heading, selected, evidence);
+  inspector.open = matchMedia("(min-width: 900px)").matches;
+  let selectionVersion = 0;
   selected.setAttribute("role", "status");
   for (const [group, items] of groups) {
     const row = element("div", undefined, "stacked-row");
     const bar = element("div", undefined, "stacked-track");
     for (const [category, count] of items) {
       const label = `${name(group)} · ${name(category)} · ${formatter.format(count)} rows`;
-      const segment = button("", () => { selected.textContent = label; }, "stacked-segment");
+      const segment = button("", async () => {
+        const version = ++selectionVersion;
+        selected.textContent = label;
+        inspector.open = true;
+        evidence.replaceChildren();
+        if (!selectionQuery) return;
+        const activeDataset = dataset;
+        try {
+          const rows = await json(await post("/api/analytics-rows", {
+            ...selectionQuery, dataset:activeDataset.id, matches:[group, category]
+          }));
+          if (version !== selectionVersion || dataset !== activeDataset || !card.isConnected) return;
+          const table = element("div", undefined, "table-wrap");
+          table.append(dataTable(rows));
+          if (rows.truncated) selected.textContent += " · Row preview limit reached";
+          evidence.append(table, button("Pin selection to Reports", () => pinAnalyticsChart({
+            type:"finding", title:title + " · " + label, source:activeDataset.name, result:rows
+          }, selected), "download-button analytics-pin"));
+          if (matchMedia("(max-width: 899px)").matches) heading.focus();
+        } catch (error) {
+          if (version === selectionVersion) selected.textContent = error.message;
+        }
+      }, "stacked-segment");
       segment.setAttribute("aria-label", label);
       segment.title = label;
       segment.style.width = 100 * count / max + "%";
@@ -1986,21 +2237,755 @@ function renderStacked(chart, output, status) {
   const wrap = element("div", undefined, "table-wrap");
   wrap.append(dataTable({...result, columns:[...result.columns.slice(0,2), "Rows"]}));
   details.append(element("summary", "View chart data"), wrap);
-  card.append(selected, details);
-  output.append(card);
+  card.append(details);
+  if (selectionQuery) {
+    const layout = element("div", undefined, "chart-inspector-layout");
+    layout.append(card, inspector);
+    output.append(layout);
+  } else {
+    card.append(selected);
+    output.append(card);
+  }
   status.textContent = `${groups.size} groups across ${categories.size} categories.`;
   return true;
 }
 
-function printPinnedReport() {
+function copyReportPages() {
   const source = document.querySelector(".report-charts");
-  const copy = source.cloneNode(true);
-  copy.querySelectorAll(".report-controls, .report-charts > button").forEach(node => node.remove());
-  copy.querySelectorAll("details").forEach(node => { node.open = true; });
-  const originalCanvases = source.querySelectorAll("canvas");
-  copy.querySelectorAll("canvas").forEach((canvas, index) => canvas.getContext("2d").drawImage(originalCanvases[index], 0, 0));
-  get("print-report").replaceChildren(element("h1", currentProject.name), copy);
+  return [...source.querySelectorAll(":scope > article")].map(article => {
+    const copy = article.cloneNode(true);
+    copy.classList.add("report-page");
+    copy.querySelectorAll(".report-controls, .calculation").forEach(node => node.remove());
+    const originalCanvases = article.querySelectorAll("canvas");
+    copy.querySelectorAll("canvas").forEach((canvas, index) =>
+      canvas.getContext("2d").drawImage(originalCanvases[index], 0, 0));
+    return copy;
+  });
+}
+
+function reportTitle() {
+  return localStorage.getItem(projectKey("querypilot.reportTitle")) || currentProject.name;
+}
+
+function previewPinnedReport(presentation) {
+  const dialog = get("report-preview");
+  dialog.classList.toggle("presentation", presentation);
+  get("report-preview-heading").textContent = presentation ? reportTitle() : "Report page preview";
+  const pages = copyReportPages();
+  get("report-preview-content").replaceChildren(...(pages.length ? pages : [element("p", "Pin charts to start a report.")]));
+  dialog.showModal();
+}
+
+function printPinnedReport() {
+  const pages = copyReportPages();
+  if (!pages.length) { notify("Pin charts to start a report."); return; }
+  get("print-report").replaceChildren(element("h1", reportTitle()), ...pages);
   document.body.classList.add("printing-dashboard");
   try { window.print(); }
   finally { document.body.classList.remove("printing-dashboard"); }
 }
+
+function showQuickSwitcher() {
+  const dialog = get("quick-switcher");
+  if (dialog.open || document.querySelector("dialog[open]")) return;
+  get("switcher-search").value = "";
+  renderQuickSwitcher();
+  dialog.showModal();
+  get("switcher-search").focus();
+}
+
+function renderQuickSwitcher() {
+  const target = get("switcher-results");
+  const query = get("switcher-search").value.trim().toLowerCase();
+  target.replaceChildren();
+  const close = () => get("quick-switcher").close();
+  const append = (name, detail, open) => {
+    if (target.childElementCount >= 40 || !(name + " " + detail).toLowerCase().includes(query)) return;
+    const item = button("", () => { if (!busy) { close(); open(); } }, "switcher-item");
+    item.append(element("strong", name), element("small", detail));
+    target.append(item);
+  };
+  for (const [route, [title]] of Object.entries(services)) append("Open " + title, "Navigation", () => goTo(route));
+  append("Settings", "Action", () => get("preferences").click());
+  append("Toggle focus mode", "Action", () => get("focus-mode").click());
+  append("Upload dataset", "Action", () => { goTo("data"); get("file-picker").click(); });
+  for (const project of orderedProjects()) {
+    const source = project.sourceName || "Add data";
+    const connected = dataset && dataset.id === project.sourceId;
+    append(project.name, source + (project.sourceId && !connected ? " · Reconnect if unavailable" : ""),
+      () => enterProject(project));
+    try {
+      for (const [index, question] of storedProjectList("querypilot.saved-questions.v1", project).entries()) {
+        append(question.name, project.name + " · Saved question", () => {
+          if (project.id === currentProject.id) {
+            location.hash = "querypilot";
+            showService();
+            if (savedQuestions[index]) selectSaved(savedQuestions[index]);
+          } else enterProject(project, "querypilot", index);
+        });
+      }
+      for (const [index, report] of storedProjectList("querypilot.reportCharts.v1", project).entries()) {
+        append(report.title, project.name + " · Report", () => {
+          if (project.id === currentProject.id) {
+            location.hash = "reports";
+            showService();
+            focusReport(index);
+          } else enterProject(project, "reports", index);
+        });
+      }
+    } catch { /* Project navigation remains available if an item list is unreadable. */ }
+  }
+  if (!target.children.length) target.append(element("p", "No matching projects, questions, or reports."));
+}
+
+function focusReport(index) {
+  const card = document.querySelectorAll(".report-charts > article")[index];
+  if (!card) return;
+  card.tabIndex = -1;
+  card.focus();
+}
+
+get("open-switcher").addEventListener("click", showQuickSwitcher);
+get("switcher-search").addEventListener("input", renderQuickSwitcher);
+get("quick-switcher").addEventListener("keydown", event => {
+  if (["ArrowDown", "ArrowUp"].includes(event.key)) {
+    const items = [...get("switcher-results").querySelectorAll("button")];
+    if (!items.length) return;
+    event.preventDefault();
+    const index = items.indexOf(document.activeElement);
+    if (event.key === "ArrowUp" && index <= 0) get("switcher-search").focus();
+    else items[Math.min(items.length - 1, index + (event.key === "ArrowUp" ? -1 : 1))]?.focus();
+  }
+  if (event.key === "Enter" && event.target === get("switcher-search")) {
+    event.preventDefault();
+    get("switcher-results").querySelector("button")?.click();
+  }
+});
+document.addEventListener("keydown", event => {
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "p" &&
+      !document.querySelector("dialog[open]")) {
+    event.preventDefault();
+    showQuickSwitcher();
+  }
+});
+
+// One atomic record per project. Keep the original mapping alongside the CSVs
+// so a restored import uses exactly the same table and column names.
+function revisionStore(project, change) {
+  return new Promise((resolve, reject) => {
+    const open = indexedDB.open("querypilot.recovery", 1);
+    open.onupgradeneeded = () => open.result.createObjectStore("sources");
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction("sources", change ? "readwrite" : "readonly");
+      const store = tx.objectStore("sources");
+      const request = store.get(project.id);
+      let record;
+      request.onsuccess = () => {
+        record = request.result;
+        if (!change) return;
+        record = change(record);
+        if (record) store.put(record, project.id);
+        else store.delete(project.id);
+      };
+      tx.oncomplete = () => resolve(record);
+      tx.onabort = () => reject(tx.error);
+      db.close();
+    };
+  });
+}
+
+function displayRevision(record) {
+  get("keep-source").checked = Boolean(record);
+  get("undo-source").hidden = !record?.previous;
+  get("revision-status").textContent = record?.current
+    ? "Saved locally · " + new Date(record.current.time).toLocaleString()
+    : record ? "Next upload will be saved locally" : "Temporary uploads";
+  if (record?.previous) get("undo-source").textContent = "Restore " + record.previous.name;
+  const activity = get("activity-list");
+  activity.replaceChildren();
+  for (const entry of [record?.current, record?.previous]) {
+    if (entry) activity.append(element("p", entry.name + " · " + new Date(entry.time).toLocaleString()));
+  }
+}
+
+function archiveSource(body, source, project = currentProject) {
+  const current = {body, name:source.name, time:Date.now(), id:source.id};
+  return revisionStore(project, old => ({version:1, current, previous:old?.current}));
+}
+
+get("keep-source").onchange = async event => {
+  const input = event.target;
+  if (busy || (!input.checked && !confirm("Delete this project’s local upload copies? Saved results will remain."))) {
+    input.checked = !input.checked;
+    return;
+  }
+  input.disabled = true;
+  try {
+    displayRevision(await revisionStore(currentProject, () => input.checked ? {version:1} : null));
+  } catch {
+    input.checked = !input.checked;
+    notify("Local upload storage is unavailable.", true);
+  } finally { input.disabled = false; }
+};
+
+get("undo-source").onclick = async () => {
+  if (busy) return;
+  try {
+    const record = await revisionStore(currentProject);
+    if (record?.previous) await switchDataset("/api/dataset", record.previous.body);
+  } catch { notify("Could not open the previous upload.", true); }
+};
+
+get("diagnostics").onclick = async () => {
+  const desktop = await fetch("/api/desktop").then(json).catch(() => null);
+  const summary = {version:desktop?.version || "web", appearance:get("appearance").value,
+    scale:devicePixelRatio, viewport:[innerWidth,innerHeight], reducedMotion:!motionPreference.matches,
+    indexedDBSupported:typeof indexedDB !== "undefined"};
+  const link = element("a");
+  link.href = URL.createObjectURL(new Blob([JSON.stringify(summary, null, 2)], {type:"application/json"}));
+  link.download = "querypilot-diagnostics.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+};
+
+function definitions() {
+  return storedProjectList("querypilot.metrics.v1", currentProject);
+}
+function populateDefinitions() {
+  const select = get("metric-library");
+  select.replaceChildren(new Option("New calculation", ""), ...definitions().map(item => new Option(item.name, item.name)));
+  get("forget-metric").hidden = true;
+}
+get("metric-library").onchange = event => {
+  const item = definitions().find(entry => entry.name === event.target.value);
+  get("forget-metric").hidden = !item;
+  get("metric-name").value = item?.name || "";
+  const metric = item?.metric || {table:dataset.tables[0].name, operation:"count"};
+  get("metric-table").value = metric.table;
+  get("metric-operation").value = metric.operation;
+  refreshMetricFields(true);
+  for (const key of ["group","measure","subtract"]) {
+    if (metric[key]) get("metric-" + key).value = metric[key];
+  }
+};
+function writeDefinitions(items) {
+  try {
+    localStorage.setItem(projectKey("querypilot.metrics.v1"), JSON.stringify(items));
+    populateDefinitions();
+    return true;
+  } catch { alert("Could not save metric definitions."); return false; }
+}
+get("forget-metric").onclick = () => {
+  const name = get("metric-library").value;
+  if (name && confirm("Remove this metric definition? Pinned reports keep their own calculation."))
+    writeDefinitions(definitions().filter(item => item.name !== name));
+};
+function metricFields() {
+  return Object.fromEntries(["table","operation","measure","subtract","group"]
+    .map(key => [key,get("metric-" + key).value]));
+}
+get("save-definition").onclick = () => {
+  const name = get("metric-name").value.trim();
+  if (!get("metric-form").reportValidity() || !name) return;
+  const metric = metricFields();
+  if ((metric.operation !== "count" && !metric.measure) || (metric.operation === "difference" && !metric.subtract))
+    return alert("Choose numeric fields for this calculation.");
+  const items = definitions().filter(item => item.name !== name);
+  if (items.length >= 8) return alert("Keep up to eight definitions per project.");
+  if (items.length !== definitions().length && !confirm("Update this definition? Existing charts keep their calculation.")) return;
+  if (writeDefinitions([...items,{name,metric}])) {
+    get("metric-library").value = name;
+    get("forget-metric").hidden = false;
+  }
+};
+
+function renderLineage() {
+  get("source-map")?.remove();
+  if (!dataset) return;
+  const section = element("section", undefined, "source-map");
+  section.id = "source-map";
+  section.append(element("h2", "Data dependencies"));
+  let charts, items;
+  try {
+    charts = readReportCharts();
+    items = definitions();
+  } catch { return; }
+  for (const table of dataset.tables) {
+    const questions = savedQuestions.filter(q => q.references.some(ref => ref[0] === table.name));
+    const metrics = items.filter(item => item.metric.table === table.name);
+    const pins = charts.filter(chart => chart.metric?.table === table.name);
+    const group = element("details");
+    const count = questions.length + metrics.length + pins.length;
+    group.append(element("summary", table.name + "  ·  " + count + (count === 1 ? " link" : " links")));
+    group.open = count > 0 && dataset.tables.length === 1;
+    for (const question of questions) group.append(button("Question  →  " + question.name, () => {
+      if (busy) return;
+      location.hash = "querypilot";
+      showService();
+      selectSaved(question);
+    }, "link-button"));
+    for (const item of metrics) group.append(button("Run metric  →  " + item.name, () => {
+      if (busy) return;
+      location.hash = "querypilot";
+      showService();
+      ask(item.name, false, null, item.metric);
+    }, "link-button"));
+    for (const chart of pins) group.append(button("Report  →  " + chart.title, () => {
+      location.hash = "reports";
+      showService();
+      focusReport(charts.indexOf(chart));
+    }, "link-button"));
+    if (!count) group.append(element("p","No saved dependencies for this table."));
+    section.append(group);
+  }
+  const missing = new Set([...savedQuestions.flatMap(q => q.references.map(ref => ref[0])),
+    ...items.map(item => item.metric.table), ...charts.filter(c => c.metric).map(c => c.metric.table)]);
+  for (const table of dataset.tables) missing.delete(table.name);
+  if (missing.size) section.append(element("p", "Missing tables · " + [...missing].join(", "), "replacement-warning"));
+  get("service-content").append(section);
+}
+
+function goTo(route) {
+  location.hash = route;
+  showService();
+}
+
+function applyTheme(theme) {
+  const dark = theme === "dark" || theme === "graphite" ||
+    (theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.appearance = dark ? "dark" : "light";
+  document.documentElement.dataset.palette = theme;
+}
+
+function orderedProjects() {
+  return [...projects].sort((a,b) => Number(Boolean(b.favourite)) - Number(Boolean(a.favourite)));
+}
+
+function renderFavourites() {
+  const rail = get("rail-favourites");
+  rail.replaceChildren(...orderedProjects().filter(project => project.favourite).slice(0,5)
+    .map(project => button(project.name, () => enterProject(project), "link-button")));
+}
+
+get("focus-mode").onclick = event => {
+  const enabled = document.body.classList.toggle("focus-mode");
+  event.target.setAttribute("aria-pressed", String(enabled));
+  event.target.textContent = enabled ? "Exit focus" : "Focus";
+};
+renderFavourites();
+
+function renderAnswerChecks(final, events) {
+  const panel = element("details", undefined, "answer-checks");
+  panel.append(element("summary", "Verification and execution trace"));
+  panel.append(element("p", "SQL validation: " + final.validation + " · Execution: " + final.execution));
+  if (final.result) panel.append(element("p", final.result.rows.length + " rows returned" +
+    (final.result.truncated ? " · Results reached the preview limit" : "")));
+  const list = element("ol");
+  for (const event of events) {
+    const item = element("li");
+    item.append(element("strong", event.stage + " · " + event.elapsed_ms + " ms"),
+      element("p", event.detail));
+    if (event.sql) item.append(element("pre", event.sql));
+    list.append(item);
+  }
+  panel.append(list);
+  get("answer-checks").append(panel);
+}
+
+function renderCanvas(content) {
+  const key = projectKey("querypilot.canvas.v1");
+  const charts = readReportCharts();
+  const chartId = chart => chart.id || JSON.stringify([chart.created,chart.type,chart.source,chart.title]);
+  const layout = JSON.parse(localStorage.getItem(key) || "[]");
+  const ordered = layout.filter(entry => charts.some(chart => chartId(chart) === entry.id));
+  for (const chart of charts) {
+    const id = chartId(chart);
+    if (!ordered.some(entry => entry.id === id)) ordered.push({id,wide:false});
+  }
+  const toolbar = element("div", undefined, "report-controls");
+  const grid = element("div", undefined, "canvas-grid");
+  content.replaceChildren(toolbar,grid);
+  if (!ordered.length) grid.append(element("p","Pin a chart in Analytics to start your dashboard."));
+  function save(next) {
+    localStorage.setItem(key, JSON.stringify(next));
+    renderCanvas(content);
+  }
+  function edit(next) {
+    canvasHistory.back.push(ordered);
+    if (canvasHistory.back.length > 25) canvasHistory.back.shift();
+    canvasHistory.forward.length = 0;
+    save(next);
+  }
+  function history(from,to) {
+    if (!from.length) return;
+    to.push(ordered);
+    save(from.pop());
+  }
+  const undo = () => history(canvasHistory.back,canvasHistory.forward);
+  const redo = () => history(canvasHistory.forward,canvasHistory.back);
+  content.onkeydown = event => {
+    if (document.body.dataset.service !== "canvas" || !(event.ctrlKey || event.metaKey) ||
+      event.target.matches("input,textarea,select,[contenteditable=true]")) return;
+    const key = event.key.toLowerCase();
+    if (key === "z" || key === "y") {
+      event.preventDefault();
+      if (key === "y" || event.shiftKey) redo();
+      else undo();
+    }
+  };
+  for (const [label,from,to] of [["Undo",canvasHistory.back,canvasHistory.forward],["Redo",canvasHistory.forward,canvasHistory.back]]) {
+    const action = button(label, () => history(from,to), "download-button");
+    action.disabled = !from.length;
+    toolbar.append(action);
+  }
+  toolbar.append(button("Add chart", () => goTo("analytics"),"primary-button"));
+  let draggedIndex;
+  function move(from,to) {
+    if (from == null || from === to || to < 0 || to >= ordered.length) return;
+    const next = [...ordered];
+    next.splice(to,0,next.splice(from,1)[0]);
+    edit(next);
+  }
+  for (const [index,entry] of ordered.entries()) {
+    const chart = charts.find(item => chartId(item) === entry.id);
+    const card = element("article",undefined,entry.wide ? "canvas-wide" : "");
+    const handle = element("span","Drag to reorder","canvas-grip");
+    handle.draggable = true;
+    handle.ondragstart = event => {
+      draggedIndex = index;
+      event.dataTransfer.setData("text/plain",chart.title);
+    };
+    handle.ondragend = () => { draggedIndex = undefined; };
+    card.ondragover = event => { if (draggedIndex != null) event.preventDefault(); };
+    card.ondrop = event => { event.preventDefault(); move(draggedIndex,index); };
+    const tools = element("div",undefined,"report-controls");
+    const earlier = button("Earlier", () => move(index,index-1),"download-button");
+    earlier.disabled = index === 0;
+    const later = button("Later", () => move(index,index+1),"download-button");
+    later.disabled = index === ordered.length-1;
+    tools.append(handle,earlier,later,
+      button(entry.wide ? "Half width" : "Full width", () => edit(ordered.map(item =>
+        item === entry ? {...entry,wide:!entry.wide} : item)),"download-button"));
+    const status = element("p",undefined,"analytics-status");
+    card.append(tools);
+    if (chart.type === "finding") card.append(element("h3",chart.title),dataTable(chart.result));
+    else showAnalyticsChart(chart,card,status);
+    card.append(status);
+    grid.append(card);
+  }
+}
+
+function renderExtraChart(chart, output, status) {
+  const box = chart.type === "box";
+  const rows = chart.result.rows.filter(row => Number.isFinite(row[box ? 0 : 1]));
+  if (!rows.length || (chart.result.truncated && !box)) {
+    status.textContent = "Choose a complete numeric series with fewer groups.";
+    return false;
+  }
+  const section = element("section",undefined,"analytics-card");
+  section.append(element("h2",chart.title));
+  const graph = element("div",undefined,"extra-chart");
+  const colors = ["#5965d6","#207d77","#9b4da5","#bc6429","#297eb5","#657530"];
+  const values = rows.map(row => row[box ? 0 : 1]);
+  const canvas = element("canvas");
+  canvas.width = 660;
+  canvas.height = box ? 125 : 250;
+  canvas.setAttribute("role","img");
+  canvas.setAttribute("aria-label",chart.title + " " + chart.type);
+  const ctx = canvas.getContext("2d");
+  const ink = getComputedStyle(document.body).color;
+  ctx.font = "14px system-ui";
+  if (box) {
+    values.sort((a,b) => a-b);
+    const [min,q1,median,q3,max] = [0,.25,.5,.75,1].map(p => {
+      const index = (values.length-1)*p, low = Math.floor(index), fraction = index-low;
+      return values[low]*(1-fraction)+values[Math.ceil(index)]*fraction;
+    });
+    const scale = Math.max(...values.map(Math.abs),1);
+    const x = value => max === min ? 330 : 30 + 600*(value/scale-min/scale)/(max/scale-min/scale);
+    ctx.fillStyle = colors[0];
+    ctx.fillRect(x(min),48,Math.max(1,x(max)-x(min)),2);
+    ctx.fillRect(x(q1),28,Math.max(2,x(q3)-x(q1)),42);
+    ctx.fillStyle = ink;
+    ctx.fillRect(x(median),22,2,54);
+    ctx.fillText("Min " + formatter.format(min),24,105);
+    ctx.fillText("Median " + formatter.format(median),235,105);
+    ctx.fillText("Max " + formatter.format(max),448,105);
+    status.textContent = chart.result.truncated ? "Box plot uses the returned preview rows." : values.length + " numeric rows.";
+  } else if (["donut","treemap"].includes(chart.type)) {
+    const total = values.reduce((sum,value) => sum+value,0);
+    if (values.some(value => value < 0) || !Number.isFinite(total) || total <= 0 || values.length > 24) {
+      status.textContent = "Choose up to 24 groups with nonnegative values and a positive total.";
+      return false;
+    }
+    let offset = 0;
+    values.forEach((value,index) => {
+      const fraction = value/total;
+      ctx.fillStyle = colors[index%colors.length];
+      if (chart.type === "donut") {
+        ctx.beginPath();
+        ctx.moveTo(330,125);
+        ctx.arc(330,125,112,offset*Math.PI*2,(offset+fraction)*Math.PI*2);
+        ctx.closePath();
+        ctx.fill();
+      } else ctx.fillRect(offset*660,25,fraction*660,200);
+      offset += fraction;
+    });
+    if (chart.type === "donut") {
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.beginPath();
+      ctx.arc(330,125,62,0,Math.PI*2);
+      ctx.fill();
+    }
+    const legend = element("ul",undefined,"chart-legend");
+    rows.forEach(([label,value],index) => {
+      const item = element("li",String(label ?? "Missing") + " · " + formatter.format(value));
+      item.style.borderColor = colors[index%colors.length];
+      legend.append(item);
+    });
+    graph.append(legend);
+  } else {
+    if (values.length > 30) {
+      status.textContent = "Choose a breakdown with 30 groups or fewer.";
+      return false;
+    }
+    const waterfall = chart.type === "waterfall";
+    let running = 0;
+    const segments = values.map(value => {
+      const start = waterfall ? running : 0;
+      running = start + value;
+      return [start,running];
+    });
+    if (!segments.flat().every(Number.isFinite)) {
+      status.textContent = "Values exceed the supported chart range.";
+      return false;
+    }
+    const min = Math.min(0,...segments.flat()), max = Math.max(0,...segments.flat());
+    const scale = Math.max(Math.abs(min),Math.abs(max),1);
+    const span = max/scale-min/scale || 1;
+    const y = value => 210 - 185*(value/scale-min/scale)/span;
+    segments.forEach(([start,end],index) => {
+      const width = 620/segments.length;
+      const x = 20+index*width;
+      ctx.fillStyle = values[index] < 0 ? colors[3] : colors[0];
+      if (!waterfall) ctx.globalAlpha = .22 + .78*Math.abs(values[index])/scale;
+      ctx.fillRect(x,waterfall ? Math.min(y(start),y(end)) : 60,width-3,waterfall ? Math.max(1,Math.abs(y(start)-y(end))) : 120);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = ink;
+      ctx.fillText(String(index+1),x,234,width-3);
+    });
+  }
+  if (!box) status.textContent = rows.length + " numeric groups shown.";
+  graph.prepend(canvas);
+  const evidence = element("details");
+  const table = element("div",undefined,"table-wrap");
+  table.append(dataTable({...chart.result,columns:["#",...chart.result.columns],rows:rows.map((row,index) => [index+1,...row])}));
+  evidence.append(element("summary","View chart data"),table);
+  section.append(graph,evidence);
+  output.append(section);
+  return true;
+}
+
+function renderScenarios(content) {
+  const form = element("form",undefined,"scenario-lab");
+  const output = element("output");
+  const inputs = [["Unit price",500],["Units sold",1000],["Price change (%)",10],["Volume change (%)",-5]].map(([name,value],i) => {
+    const label = element("label",name);
+    const input = element("input");
+    input.type = "number";
+    input.step = "any";
+    input.min = i < 2 ? "0" : "-100";
+    input.max = "1000000000";
+    input.value = value;
+    input.required = true;
+    label.append(input);
+    form.append(label);
+    return input;
+  });
+  const update = () => {
+    if (inputs.some(input => !input.validity.valid)) {
+      output.textContent = "Enter valid inputs. Changes can decrease by up to 100%.";
+      return;
+    }
+    const [price,units,priceChange,volumeChange] = inputs.map(input => input.valueAsNumber);
+    const before = price*units, after = before*(1+priceChange/100)*(1+volumeChange/100);
+    output.textContent = [`Current revenue ${formatter.format(before)}`, `Simulated revenue ${formatter.format(after)}`,
+      `Change ${formatter.format(after-before)}`].join(" · ");
+  };
+  form.oninput = update;
+  form.onsubmit = event => event.preventDefault();
+  content.replaceChildren(form,output);
+  update();
+}
+
+function renderWorkflows(content) {
+  content.replaceChildren();
+  if (!dataset) {
+    content.append(button("Open Data to connect a dataset", () => goTo("data"),"primary-button"));
+    return;
+  }
+  const source = dataset;
+  const key = projectKey("querypilot.workflow.v1");
+  const saved = JSON.parse(localStorage.getItem(key) || "null");
+  const form = element("form",undefined,"workflow-form");
+  const selectors = element("div",undefined,"workflow-fields");
+  const table = element("select"), measure = element("select"), group = element("select");
+  table.replaceChildren(...source.tables.map(item => new Option(item.name)));
+  function fields() {
+    const columns = source.tables.find(item => item.name === table.value).columns;
+    measure.replaceChildren(new Option("Count rows",""), ...columns
+      .filter(c => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(c.type)).map(c => new Option("Sum " + c.name,c.name)));
+    group.replaceChildren(new Option("No breakdown",""), ...columns.map(c => new Option(c.name)));
+  }
+  table.onchange = fields;
+  fields();
+  if (saved && source.tables.some(item => item.name === saved.table)) {
+    table.value = saved.table;
+    fields();
+    measure.value = saved.measure;
+    group.value = saved.group;
+  }
+  for (const [name,input] of [["Table",table],["Metric",measure],["Breakdown",group]]) {
+    const label = element("label",name);
+    label.append(input);
+    selectors.append(label);
+  }
+  const steps = element("ol",undefined,"workflow-steps");
+  const definitions = [["Profile","Check missing values"],["Validate and run","Calculate a read-only metric"],["Review","Inspect unusual groups and draft a report"]];
+  const nodes = definitions.map(([label,detail]) => {
+    const node = element("li");
+    node.append(element("strong", label),element("small",detail));
+    steps.append(node);
+    return node;
+  });
+  const run = element("button","Run analyst","primary-button");
+  const suggestion = button("Suggest a breakdown", () => {
+    if (busy) return;
+    const schema = source.tables.find(item => item.name === table.value);
+    const category = schema.columns.find(c => /TEXT|CHAR|CLOB/i.test(c.type));
+    group.value = category?.name || "";
+  },"download-button");
+  const definition = () => ({table:table.value,group:group.value || "",measure:measure.value || "",
+    operation:measure.value ? "sum" : "count"});
+  const outcome = element("div",undefined,"workflow-output");
+  outcome.setAttribute("aria-live","polite");
+  form.append(selectors,steps,run,suggestion,button("Save workflow", () => {
+    if (busy) return;
+    localStorage.setItem(key, JSON.stringify(definition()));
+    outcome.textContent = "Workflow saved to this project.";
+  },"download-button"));
+  content.append(form,outcome);
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (busy || dataset?.id !== source.id) return;
+    const metric = definition();
+    const title = measure.selectedOptions[0]?.text || "Count rows";
+    setBusy(true);
+    run.disabled = true;
+    for (const input of [table,group,measure]) input.disabled = true;
+    nodes.forEach(node => delete node.dataset.state);
+    outcome.replaceChildren();
+    try {
+      nodes[0].dataset.state = "running";
+      const profile = await json(await fetch("/api/health?" + new URLSearchParams({dataset:source.id,table:metric.table})));
+      nodes[0].dataset.state = "done";
+      nodes[1].dataset.state = "running";
+      const events = await fetchRun({question:title, mode:"offline",metric}, updates => {
+        nodes[1].querySelector("small").textContent = updates.at(-1)?.detail || "Running…";
+      });
+      const final = events.at(-1);
+      if (final?.status !== "completed") throw new Error(final?.detail || "No result returned.");
+      nodes[1].dataset.state = "done";
+      nodes[2].dataset.state = "done";
+      const missing = profile.columns.filter(c => c.missing > 0).sort((a,b) => b.missing-a.missing);
+      const fact = metric.group ? final.result.rows.length + " groups returned." :
+        title + " = " + (final.result.rows[0]?.[0] ?? "no value") + ".";
+      const summary = profile.row_count + " source rows. " + fact + " " +
+        (missing.length ? missing.length + " fields contain missing values." : "No missing values detected.") +
+        (final.result.truncated ? " Results are limited to the preview." : "");
+      outcome.append(element("h2","Analysis summary"),element("p",summary));
+      const quality = element("div",undefined,"table-wrap");
+      quality.append(dataTable({columns:["Field","Missing","Percent"],rows:missing.slice(0,10)
+        .map(c => [c.name,c.missing,(100*c.missing/profile.row_count).toFixed(1) + "%"])}));
+      if (missing.length) outcome.append(quality);
+      const chart = {type:metric.group ? "bar" : "finding", title:metric.group ? title + " by " + metric.group : title,
+        source:source.name,result:final.result,sql:final.sql,note:summary,metric};
+      const status = element("p",undefined,"analytics-status");
+      if (metric.group) showAnalyticsChart(chart,outcome,status);
+      outcome.append(button("Approve and pin report", () => pinAnalyticsChart(chart,status),"primary-button"),status);
+      renderWorkflowOutliers(outcome,source,metric,final.result);
+      const evidence = element("details");
+      evidence.append(element("summary","Execution trace"),element("pre",final.sql));
+      for (const step of events) evidence.append(element("p",step.stage + " · " + step.elapsed_ms + " ms · " + step.detail));
+      outcome.append(evidence);
+    } catch (error) {
+      nodes.find(node => node.dataset.state === "running")?.setAttribute("data-state","failed");
+      outcome.append(element("p",error.message,"replacement-warning"));
+    } finally {
+      setBusy(false);
+      run.disabled = false;
+      for (const input of [table,group,measure]) input.disabled = false;
+    }
+  };
+}
+
+function renderWorkflowOutliers(container,source,metric,result) {
+  if (!metric.group || result.truncated) return;
+  const rows = result.rows.filter(([,value]) => Number.isFinite(value));
+  if (rows.length < 5) return;
+  const median = numbers => {
+    const ordered = [...numbers].sort((a,b) => a-b);
+    return (ordered[Math.floor((ordered.length-1)/2)] + ordered[Math.floor(ordered.length/2)])/2;
+  };
+  const center = median(rows.map(([,value]) => value));
+  const mad = median(rows.map(([,value]) => Math.abs(value-center)));
+  const flags = mad > 0 && Number.isFinite(mad)
+    ? rows.filter(([,value]) => Math.abs(value-center)/mad > 3.5/.67449) : [];
+  const details = element("details");
+  details.append(element("summary", "Unusual groups · " + flags.length),
+    element("p", mad ? "Flagged when the absolute modified z-score exceeds 3.5. Groups can differ because they contain different numbers of source rows."
+      : "The median absolute deviation is zero. Choose another breakdown to score unusual groups."));
+  const evidence = element("div",undefined,"table-wrap");
+  for (const [label,value] of flags.slice(0,10)) details.append(button(
+    (label ?? "Missing") + " · " + formatter.format(value), async () => {
+      try {
+        const rows = await json(await post("/api/analytics-rows", {dataset:source.id,table:metric.table,
+          fields:[metric.group],matches:[label]}));
+        evidence.replaceChildren(element("p",String(label ?? "Missing") + (rows.truncated ? " · Limited preview" : "")),dataTable(rows));
+      } catch (error) { evidence.textContent = error.message; }
+    },"download-button"));
+  details.append(evidence);
+  container.append(details);
+}
+
+get("edit-sql").onclick = () => {
+  if (busy || !dataset) return;
+  get("sql-editor-input").value = activeEvents.at(-1)?.sql || openedQuestion?.sql || "";
+  get("sql-editor-output").replaceChildren();
+  get("sql-editor").showModal();
+};
+get("sql-editor-form").onsubmit = async event => {
+  event.preventDefault();
+  if (busy || !dataset) return;
+  const editor = get("sql-editor-input");
+  const output = get("sql-editor-output");
+  const run = event.submitter;
+  setBusy(true);
+  run.disabled = editor.disabled = true;
+  output.textContent = "Validating query…";
+  try {
+    const data = await json(await post("/api/sql-preview", {dataset:dataset.id,sql:editor.value}));
+    const table = element("div",undefined,"table-wrap");
+    table.append(dataTable(data.result));
+    const sources = [...new Set(data.references.map(([source]) => source))];
+    output.replaceChildren(element("p","Validated read-only result · " + data.result.rows.length +
+      (data.result.truncated ? " rows shown · preview limit reached" : " rows") +
+      (sources.length ? " · Sources " + sources.join(", ") : "")),table);
+  } catch (error) { output.textContent = error.message; }
+  finally {
+    run.disabled = editor.disabled = false;
+    setBusy(false);
+  }
+};
