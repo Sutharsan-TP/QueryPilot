@@ -676,3 +676,21 @@ html[data-appearance] body :is(select,option,optgroup) {
 
 .developer-preview-frame { display:block; width:100%; min-height:500px; border:1px solid var(--line); border-radius:8px; background:white; }
 .developer-selections>.workflow-fields { margin:12px 0; }
+
+.workspace-sequence { position:fixed; z-index:10; right:16px; bottom:16px; width:min(400px,calc(100vw - 32px)); max-height:65vh; overflow:auto; background:var(--surface,#fff); box-shadow:0 12px 36px #0003; }
+:root[data-appearance=dark] .workspace-sequence { background:#222533; }
+
+.scenario-source { margin-bottom:16px; }
+.scenario-source .workflow-fields { margin-top:10px; }
+.evidence-story { padding:20px; max-height:70vh; overflow:auto; }
+.story-evidence { margin:22px 0; }
+.story-evidence pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.story-summary li { margin-bottom:8px; }
+
+.developer-runtime-image { display:block; width:100%; height:auto; border-radius:8px; }
+
+.builder-nodes { display:grid; gap:12px; margin:12px 0; }
+.builder-node { padding:12px; border:1px solid var(--field-border); border-radius:10px; }
+.builder-node h3 { margin-top:0; }
+.builder-node fieldset { margin:8px 0; border:1px solid var(--field-border); }
+.builder-node fieldset label { display:block; }

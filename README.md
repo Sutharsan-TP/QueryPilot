@@ -192,6 +192,39 @@ Set QUERYPILOT_DEV_ROOT to the absolute path of your local QueryPilot Git checko
 
 Use Ollama to keep the selected code local. Gemini requires the existing free-project configuration and an explicit checkbox allowing the selected lines, filename, and request to be sent. Syntax checks require a separate approval. The current tools parse Python syntax or run the fixed Node syntax check. Developer Mode edits an allowlisted existing file and gives the model no shell, arbitrary path access, test execution, Git push, or deployment command.
 
-In Developer Mode, use **Preview model context** before sending anything. The panel shows the selected code, request, system instructions, response schema, and an approximate input token estimate. The estimate is a local heuristic, not a provider token count. If you change the file, selected lines, request, or model after preview, QueryPilot requires a new preview. The latest Developer Mode edit per file can be reversed during the same server session using **Review undo**. Review the reverse diff and approve it. Undo refuses to overwrite a file changed since the edit.
+In Developer Mode, use **Preview model context** before sending anything. The panel shows the selected code, request, system instructions, response schema, and an approximate input token estimate. The estimate is a local heuristic, not a provider token count. If you change the file, selected lines, request, or model after preview, QueryPilot requires a new preview. The latest Developer Mode edit per file can be reversed after app restarts using **Review undo**. Review the reverse diff and approve it. Undo refuses to overwrite a file changed since the edit.
 
 In Developer Mode, expand **Multi-file edit and static preview** to select two to four files with one line range each. Review the combined context, request a proposal, and inspect the combined diff. **Open static local preview** renders proposed HTML and CSS without running the app's JavaScript or accessing project data. **Approve all file edits** writes the reviewed changes only after rechecking the selected files. An apply failure attempts to roll back writes already made and names any files requiring manual recovery. After applying, review and approve syntax checks separately in the single-file controls.
+
+### Interactive style preview, persistent source recovery, and sequences
+
+The Developer Mode preview adds interactive sample controls for testing layout, keyboard focus and native control states. Your proposed HTML and CSS are rendered in a sandbox. The app's JavaScript, Python backend, network access, and project datasets are excluded. Use the separately approved checks for code changes.
+
+The latest approved change per checkout and file can be undone after a restart. Recovery stores the original source locally in the QueryPilot user profile and checks the reviewed revision before restoring. Removing the profile recovery data removes this undo option.
+
+In Agent → Workspace actions, select **Plan two or three steps** and ask for a sequence such as profiling the sales table and then charting revenue by region. Review the plan, open step approvals, then approve each step separately. This first sequence supports table profiles, charts, and revenue scenarios within one project. Stopping prevents remaining steps. Approved charts have individual undo in Agent activity.
+
+After the last approved step of a workspace sequence, choose **Save workspace recipe**. In **Agent → Workspace recipes**, review it against the current dataset and approve each step again. The recipe stores only the approved table and column references, chart settings, and scenario inputs. It does not save query rows, dataset IDs, or model output. Replay requires no model call. Replacing a recipe with the same name requires confirmation.
+
+
+### Evidence stories, dataset scenarios and workflow checks
+
+In Reports, open **Evidence story** to generate a local summary from your pinned results. Each finding links to the saved values and, when available, its SQL. Download HTML creates a standalone local document containing the displayed evidence after confirmation.
+
+In Scenario Lab, select **Use the active dataset** to derive baseline price and volume from a revenue total and units total, or count each row as one unit. Adjust scenarios A and B with the sliders or numeric inputs. Source queries are read-only.
+
+Workspace sequences can also run saved Library questions, including saved joins that pass their duplicate check, and the saved analyst workflow. A CSV comparison or its recipe can trim whitespace in both staged copies. In Developer Mode, review and separately approve syntax checks on a multi-file proposal before applying it. These checks parse proposed source without running it or overwriting the checkout.
+
+### Workflow Builder and isolated runtime preview
+
+Open **Workflows → Workflow builder** to add up to ten steps and connect them with **Run after** dependencies. Save named graphs per project or open the run review directly. QueryPilot rejects cycles and missing dependencies and shows the resolved order. Each step needs its own approval. Steps share the active dataset. Connections determine order and do not pass SQL result rows into another step. Supported steps include profiles, charts, saved questions, the saved analyst workflow and scenarios.
+
+Developer Mode's **Review isolated runtime preview** is available for a reviewed single-file or multi-file proposal. It requires a local Docker engine and the local preview image. Build the image once from the repository root in PowerShell:
+
+    Get-Content preview.Dockerfile -Raw | docker build -t querypilot-preview:local -
+
+Building the image may download Python and Chromium dependencies. Running a preview never pulls an image. After approval, QueryPilot stages only runtime source files, starts the proposed Python server in a disposable container, checks its synthetic retail dataset route, and uses headless Chromium to mount and capture Analytics using the proposed JavaScript. The container has no external network, no host credentials, no host dataset, and a read-only staged source mount. The result is a screenshot and startup check, with no changes applied to your checkout. For an HTML/CSS-only preview use the existing interactive style preview.
+
+### Windows update checks
+
+The packaged Windows updater uses the operating system's HTTPS client to check the public GitHub release and download the installer. It verifies the installer SHA-256 before offering setup. Settings always shows the installed version and links directly to GitHub Releases. If an older installation cannot check for updates, close it and run the current installer over the existing installation.

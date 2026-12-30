@@ -1,7 +1,7 @@
 "use strict";
 
 import {canCompare, comparePeriods} from "./period.mjs";
-import {agentPatchApplied, undoAgentPatch} from "./agent_history.mjs";
+import {agentPatchApplied, undoAgentPatch, workspaceRecipeSteps, workflowOrder} from "./agent_history.mjs";
 
 const get = (id) => document.getElementById(id);
 const questionInput = get("question");
@@ -159,6 +159,7 @@ async function inspectTable(name, kind) {
       wrap.append(dataTable(result));
       get("preview-body").replaceChildren(wrap);
     }
+    return true;
   } catch (error) {
     if (get("preview-title").textContent === title) get("preview-body").textContent = error.message;
   }
@@ -508,11 +509,11 @@ function savedPayload(entry) {
     ...(entry.join ? {join: entry.join} : {})};
 }
 
-async function ask(question, seeded = false, saved = null, metric = null, followup = null, join = null, requestedMode = null) {
+async function ask(question, seeded = false, saved = null, metric = null, followup = null, join = null, requestedMode = null, agentReadOnly = false) {
   if (busy || !dataset || !question.trim()) return;
   if ((!saved || followup) && openedQuestion) selectSaved(null);
   questionInput.value = question;
-  const autoReport = get("auto-report").checked;
+  const autoReport = !agentReadOnly && get("auto-report").checked;
   setBusy(true);
   activeEvents = [];
   selectedHistory = null;
@@ -534,7 +535,7 @@ async function ask(question, seeded = false, saved = null, metric = null, follow
         result:completed.result, sql:completed.sql, note:completed.detail}, status);
       notify(status.textContent);
     }
-    if (saved && !followup && completed?.status === "completed") {
+    if (!agentReadOnly && saved && !followup && completed?.status === "completed") {
       const updated = {...saved, lastRun:new Date().toISOString(), source:dataset.name};
       try {
         persistQuestions(savedQuestions.map(item => item === saved ? updated : item));
@@ -546,7 +547,9 @@ async function ask(question, seeded = false, saved = null, metric = null, follow
     history = [entry, ...history].slice(0, 8);
     selectedHistory = entry;
     renderHistory();
+    return completed;
   } catch (error) {
+    if (agentReadOnly) throw error;
     activeEvents.push({...activeEvents.at(-1), status: "failed", stage: "workflow", detail: error.message});
   } finally {
     render(activeEvents);
@@ -1583,7 +1586,8 @@ function renderReportCharts(container) {
   const toolbar = element("div", undefined, "report-controls");
   toolbar.append(button("Page preview", () => previewPinnedReport(false), "download-button"),
     button("Presentation mode", () => previewPinnedReport(true), "download-button"),
-    button("Print report", printPinnedReport, "download-button"));
+    button("Print report", printPinnedReport, "download-button"),
+    button("Open evidence story", openEvidenceStory, "download-button"));
   const titleKey = projectKey("querypilot.reportTitle");
   const branding = element("input");
   branding.value = localStorage.getItem(titleKey) || currentProject.name;
@@ -1900,7 +1904,7 @@ async function configureDesktopUpdates() {
   const status = get("update-status");
   const check = get("check-update");
   const install = get("install-update");
-  status.textContent = "Installed version " + desktop.version;
+  get("installed-version").textContent = "Installed version " + desktop.version;
   check.disabled = !desktop.updates;
   let available = null;
   async function requestUpdate(action) {
@@ -2812,38 +2816,127 @@ function renderExtraChart(chart, output, status) {
 function renderScenarios(content, scenario = [500,1000,10,-5]) {
   const form = element("form",undefined,"scenario-lab");
   const output = element("output");
-  const inputs = [["Unit price",500],["Units sold",1000],["Price change (%)",10],["Volume change (%)",-5]].map(([name,value],i) => {
+  const comparison = element("section",undefined,"analytics-card");
+  const inputs = [];
+  const sliders = [];
+  for (const [i,name] of ["Unit price","Units sold","Price change (%)","Volume change (%)",
+    "Alternative price change (%)","Alternative volume change (%)"].entries()) {
     const label = element("label",name);
     const input = element("input");
     input.type = "number";
     input.step = "any";
     input.min = i < 2 ? "0" : "-100";
     input.max = "1000000000";
-    input.value = scenario[i];
+    input.value = scenario[i] ?? 0;
     input.required = true;
     label.append(input);
     form.append(label);
-    return input;
-  });
+    inputs.push(input);
+    if (i >= 2) {
+      const slider = element("input");
+      slider.type = "range";
+      slider.min = "-100";
+      slider.max = "100";
+      slider.step = "1";
+      slider.setAttribute("aria-label",name + " slider");
+      slider.oninput = () => { input.value = slider.value; };
+      label.append(slider);
+      sliders.push(slider);
+    }
+  }
   const update = () => {
     if (inputs.some(input => !input.validity.valid)) {
       output.textContent = "Enter valid inputs. Changes can decrease by up to 100%.";
+      comparison.replaceChildren();
       return;
     }
-    const [price,units,priceChange,volumeChange] = inputs.map(input => input.valueAsNumber);
-    const before = price*units, after = before*(1+priceChange/100)*(1+volumeChange/100);
+    const [price,units,priceChange,volumeChange,altPrice,altVolume] = inputs.map(input => input.valueAsNumber);
+    sliders.forEach((slider,index) => { slider.value = inputs[index+2].value; });
+    const before = price*units;
+    const after = before*(1+priceChange/100)*(1+volumeChange/100);
+    const alternative = before*(1+altPrice/100)*(1+altVolume/100);
     output.textContent = [`Current revenue ${formatter.format(before)}`, `Simulated revenue ${formatter.format(after)}`,
       `Change ${formatter.format(after-before)}`].join(" · ");
+    const table = {columns:["Scenario","Revenue","Change from baseline"],
+      rows:[["Baseline",before,0],["Scenario A",after,after-before],["Scenario B",alternative,alternative-before]]};
+    const wrap = element("div",undefined,"table-wrap");
+    wrap.append(dataTable(table));
+    comparison.replaceChildren(wrap);
+    const status = element("p",undefined,"analytics-status");
+    renderAnalytics({columns:["Scenario","Revenue"],rows:table.rows.map(row => row.slice(0,2))},
+      "Revenue comparison",comparison,status);
+    comparison.append(status);
   };
   form.oninput = update;
   form.onsubmit = event => event.preventDefault();
-  content.replaceChildren(form,output);
+  content.replaceChildren(form,output,comparison);
+  if (dataset) mountScenarioSource(content,inputs,update);
   update();
+}
+
+function mountScenarioSource(content,inputs,update) {
+  const source = dataset;
+  const panel = element("details",undefined,"workflow-form scenario-source");
+  const fields = element("div",undefined,"workflow-fields");
+  const table = element("select"), revenues = element("select"), units = element("select");
+  table.append(...source.tables.map(item => new Option(item.name)));
+  const status = element("p",undefined,"analytics-status");
+  status.setAttribute("role","status");
+  const fieldsForTable = () => {
+    const columns = source.tables.find(item => item.name === table.value)?.columns || [];
+    const numeric = columns.filter(item => /INT|REAL|FLOA|DOUB|DEC|NUM/i.test(item.type));
+    revenues.replaceChildren(...numeric.map(item => new Option(item.name)));
+    units.replaceChildren(new Option("Each row counts as one unit",""),...numeric.map(item => new Option(item.name)));
+  };
+  table.onchange = fieldsForTable;
+  fieldsForTable();
+  for (const [name,control] of [["Source table",table],["Revenue column",revenues],["Units column",units]]) {
+    const label = element("label",name);
+    label.append(control);
+    fields.append(label);
+  }
+  const load = button("Load baseline from data",async () => {
+    if (busy || dataset?.id !== source.id || !revenues.value) return;
+    const selected = [table.value,revenues.value,units.value];
+    const [name,revenueField,unitField] = selected;
+    if (revenueField === unitField) {
+      status.textContent = "Choose different revenue and units columns.";
+      return;
+    }
+    setBusy(true);
+    for (const control of [table,revenues,units,load]) control.disabled = true;
+    status.textContent = "Calculating baseline locally…";
+    try {
+      const aggregate = async measure => {
+        const metric = {table:name,operation:measure ? "sum" : "count",measure,group:""};
+        const final = (await fetchRun({question:"Calculate scenario baseline",mode:"offline",metric})).at(-1);
+        if (final?.status !== "completed") throw new Error(final?.detail || "The baseline query failed.");
+        return final.result.rows[0]?.[0];
+      };
+      const revenue = await aggregate(revenueField);
+      const count = await aggregate(unitField);
+      if (!Number.isFinite(revenue) || !Number.isFinite(count) || revenue < 0 || count <= 0) {
+        throw new Error("A baseline needs a nonnegative revenue total and positive units.");
+      }
+      inputs[0].value = revenue/count;
+      inputs[1].value = count;
+      update();
+      status.textContent = source.name + " · " + name + " · unit price = total revenue ÷ " +
+        (unitField ? "total " + unitField : "row count") + ".";
+    } catch (error) { status.textContent = error.message; }
+    finally {
+      for (const control of [table,revenues,units,load]) control.disabled = false;
+      setBusy(false);
+    }
+  },"download-button");
+  panel.append(element("summary","Use the active dataset"),fields,load,status);
+  content.prepend(panel);
 }
 
 function renderWorkflows(content, executeSaved = false) {
   content.replaceChildren();
   mountCsvReportCommand(content);
+  mountWorkflowBuilder(content);
   if (!dataset) {
     content.append(button("Open Data to connect a dataset", () => goTo("data"),"primary-button"));
     return;
@@ -2944,6 +3037,7 @@ function renderWorkflows(content, executeSaved = false) {
     } catch (error) {
       nodes.find(node => node.dataset.state === "running")?.setAttribute("data-state","failed");
       outcome.append(element("p",error.message,"replacement-warning"));
+      if (executeSaved) throw error;
     } finally {
       setBusy(false);
       run.disabled = false;
@@ -2951,7 +3045,7 @@ function renderWorkflows(content, executeSaved = false) {
     }
   };
   form.onsubmit = event => { event.preventDefault(); executeWorkflow(); };
-  if (executeSaved) executeWorkflow();
+  if (executeSaved) return executeWorkflow();
 }
 
 function renderWorkflowOutliers(container,source,metric,result) {
@@ -3234,6 +3328,14 @@ function mountAgentPanel(container) {
     question.readOnly = Boolean(choice);
     if (choice) question.value = choice.question;
   });
+  const trim = element("input");
+  trim.type = "checkbox";
+  const trimLabel = element("label");
+  trimLabel.append(trim,"Trim whitespace in temporary CSV copies");
+  inputs.append(trimLabel);
+  recipePicker.addEventListener("change", () => {
+    trim.checked = recipes().find(item => item.id === recipePicker.value)?.trim === true;
+  });
   let demoFiles, pending, controller, running = false;
   function invalidate() {
     pending = null;
@@ -3258,13 +3360,13 @@ function mountAgentPanel(container) {
   function begin() {
     running = true;
     controller = new AbortController();
-    for (const control of [earlier,current,question,planner,recipePicker,demo,prepare]) control.disabled = true;
+    for (const control of [earlier,current,question,planner,recipePicker,trim,demo,prepare]) control.disabled = true;
     cancel.hidden = false;
     setBusy(true);
     return controller.signal;
   }
   function finish() {
-    for (const control of [earlier,current,question,planner,recipePicker,demo,prepare]) control.disabled = false;
+    for (const control of [earlier,current,question,planner,recipePicker,trim,demo,prepare]) control.disabled = false;
     cancel.hidden = !pending;
     running = false;
     controller = null;
@@ -3342,7 +3444,7 @@ function mountAgentPanel(container) {
           if (!previous && existing.length >= 20) throw new Error("This project already holds 20 comparison recipes.");
           localStorage.setItem(recipeKey,JSON.stringify([...existing.filter(item => item !== previous),
             {id:previous?.id || crypto.randomUUID(),name,question:plan.question,metric:plan.metric,
-              publish:publishing,planner:plan.planner === "recipe" ? plan.originalPlanner : plan.planner}]));
+              publish:publishing,trim:plan.trim,planner:plan.planner === "recipe" ? plan.originalPlanner : plan.planner}]));
           listRecipes();
           status.textContent = "Recipe saved. Select it to reuse this calculation with new CSVs.";
         } catch (error) { status.textContent = error.message; }
@@ -3376,7 +3478,7 @@ function mountAgentPanel(container) {
     try {
       const files = {baseline:await encode(first),current:await encode(second)};
       const plan = await runAgentCommand({command:"plan_csv_comparison",
-        question:prompt,planner:selected,...files,
+        question:prompt,planner:selected,trim:trim.checked,...files,
         ...(selectedRecipe ? {recipe:selectedRecipe.metric} : {})},signal);
       if (signal.aborted) return;
       step.dataset.state = "done";
@@ -3449,24 +3551,26 @@ function prepareWorkspaceAction(plan, provider) {
         () => enterProject({id:crypto.randomUUID(),name:target,sourceId:null})];
     case "profile_table":
       tableNamed(target);
-      return ["Profile “" + target + "” for missing and repeated values.", () => {
+      return ["Profile “" + target + "” for missing and repeated values.", async () => {
         goTo("data");
-        return inspectTable(target,"health");
+        if (!await inspectTable(target,"health")) throw new Error("The table profile could not be completed.");
       }];
     case "run_query":
       requireData();
       if (!target) throw new Error("The plan does not include a data question.");
-      return ["Run this read-only question: " + target, () => {
+      return ["Run this read-only question: " + target, async () => {
         goTo("querypilot");
-        return ask(target,false,null,null,null,null,provider);
+        const final = await ask(target,false,null,null,null,null,provider,true);
+        if (final?.status !== "completed") throw new Error(final?.detail || "The question could not run.");
       }];
     case "run_saved_question": {
       requireData();
       const saved = exactlyOne(savedQuestions,target);
-      return ["Run saved question “" + target + "” against the active dataset.", () => {
+      return ["Run saved question “" + target + "” against the active dataset.", async () => {
         goTo("querypilot");
         selectSaved(saved);
-        return ask(saved.question,false,saved);
+        const final = await ask(saved.question,false,saved,null,null,null,null,true);
+        if (final?.status !== "completed") throw new Error(final?.detail || "The saved question could not run.");
       }];
     }
     case "run_saved_workflow": {
@@ -3560,8 +3664,14 @@ function mountWorkspaceAgent(container) {
   review.hidden = true;
   const submit = element("button","Prepare workspace action","primary-button");
   fields.oninput = () => { review.hidden = true; status.textContent = ""; };
+  const sequence = element("input");
+  sequence.type = "checkbox";
+  const sequenceLabel = element("label");
+  sequenceLabel.append(sequence," Plan two or three steps");
+  fields.append(sequenceLabel);
   form.append(element("h2","Workspace actions"), fields, submit, status, review);
   container.append(form);
+  mountWorkspaceRecipes(container);
   form.onsubmit = async event => {
     event.preventDefault();
     if (busy) return;
@@ -3573,14 +3683,34 @@ function mountWorkspaceAgent(container) {
     const before = snapshot();
     review.hidden = true;
     setBusy(true);
-    prompt.disabled = provider.disabled = submit.disabled = true;
+    prompt.disabled = provider.disabled = sequence.disabled = submit.disabled = true;
     status.textContent = "Preparing a workspace action…";
     try {
       const plan = await json(await post("/api/commands",{command:"plan_workspace_action",planner,
-        question:prompt.value.trim(),dataset:source,projects:projects.slice(0,30).map(item => item.name),
+        question:prompt.value.trim(),dataset:source,sequence:sequence.checked,projects:projects.slice(0,30).map(item => item.name),
         library:savedQuestions.slice(0,30).map(item => item.name),
         saved_workflow:Boolean(localStorage.getItem(projectKey("querypilot.workflow.v1")))}));
       if (plan.status !== "review") { status.textContent = plan.detail; return; }
+      if (plan.steps) {
+        const planned = plan.steps.map(step => {
+          const [description] = prepareWorkspaceAction(step,planner);
+          return {step,changes:workspaceChanges(step,description)};
+        });
+        const list = element("ol");
+        for (const item of planned) {
+          const row = element("li",item.step.section);
+          row.append(agentChangeList(item.changes));
+          list.append(row);
+        }
+        review.replaceChildren(element("h3","Review sequence"),list,
+          button("Open step approvals", () => {
+            review.hidden = true;
+            openWorkspaceSequence(planned,planner,project,source);
+          },"primary-button"),button("Discard plan", () => { review.hidden = true; },"download-button"));
+        review.hidden = false;
+        status.textContent = "Review the sequence. Each step will ask for approval.";
+        return;
+      }
       const [description,execute] = prepareWorkspaceAction(plan,planner);
       const changes = workspaceChanges(plan,description);
       const approve = button("Approve workspace action",async () => {
@@ -3609,7 +3739,7 @@ function mountWorkspaceAgent(container) {
     } catch (error) { status.textContent = error.message; }
     finally {
       setBusy(false);
-      prompt.disabled = provider.disabled = submit.disabled = false;
+      prompt.disabled = provider.disabled = sequence.disabled = submit.disabled = false;
     }
   };
 }
@@ -3624,7 +3754,8 @@ function comparisonChanges(plan,publish,previousDraft) {
   const title = plan.question.slice(0,140);
   const previous = previousDraft ? JSON.parse(previousDraft).title : null;
   return [
-    "Read temporary copies of " + plan.files.join(" and ") + ".",
+    "Read temporary copies of " + plan.files.join(" and ") + "." +
+      (plan.trim ? " Trim whitespace in the copies before comparing." : ""),
     publish ? "Add “" + title + "” to Canvas and Reports. Existing items stay in place."
       : previous ? "Replace the draft “" + previous + "” with “" + title + "”."
         : "Save a new CSV report draft named “" + title + "”.",
@@ -3826,8 +3957,9 @@ async function mountDeveloperMode(container) {
             const response = await command("dev_apply",{edit_id:result.edit_id,approved:true});
             await refreshSource(response.detail);
           }),"primary-button");
+          const runtime = developerRuntimeControls(() => command("dev_runtime",{edit_id:result.edit_id,approved:true}),process);
           review.replaceChildren(element("h2",result.file + " · proposed changes"),
-            element("pre",result.diff,"developer-code"),apply,
+            element("pre",result.diff,"developer-code"),runtime,apply,
             button("Discard proposal",() => review.replaceChildren(),"download-button"));
         }),"primary-button");
       review.replaceChildren(element("h2","Model context"),
@@ -3873,7 +4005,7 @@ async function mountDeveloperMode(container) {
 
 function mountMultiFileDeveloper(container,info) {
   const panel = element("details",undefined,"workflow-form agent-review");
-  panel.append(element("summary","Multi-file edit and static preview"));
+  panel.append(element("summary","Multi-file edit and interactive style preview"));
   const picks = element("div",undefined,"developer-selections");
   const chosen = [];
   const review = element("section",undefined,"agent-review");
@@ -3957,27 +4089,446 @@ function mountMultiFileDeveloper(container,info) {
         status.textContent = plan.summary;
         if (plan.status !== "review") { review.replaceChildren(); return; }
         const frameSpace = element("div");
-        const preview = button("Open static local preview",() => run(async () => {
+        const preview = button("Open interactive style preview",() => run(async () => {
           const result = await call("dev_multi_preview",{edit_id:plan.edit_id});
           const frame = element("iframe",undefined,"developer-preview-frame");
-          frame.title = "Static preview of proposed HTML and CSS";
+          frame.title = "Interactive style preview of proposed HTML and CSS";
           frame.setAttribute("sandbox","");
           frame.src = result.path;
-          frameSpace.replaceChildren(element("p","HTML and CSS preview. Scripts, forms, and external assets are disabled."),frame);
+          frameSpace.replaceChildren(element("p","Try native controls with sample content. App scripts, form submission and external assets are disabled."),frame);
         }),"download-button");
+        const checkSpace = element("div");
+        const check = button("Review proposed-file checks", () => {
+          checkSpace.replaceChildren(element("p","Python will parse proposed Python files. Node --check will validate temporary JavaScript modules. Proposed code will not execute."),
+            button("Approve proposed-file checks", () => run(async () => {
+              const result = await call("dev_multi_check",{edit_id:plan.edit_id,approved:true});
+              checkSpace.replaceChildren(agentChangeList(result.checks.map(item =>
+                item.file + " · " + item.status + " · " + item.detail)));
+            }),"primary-button"),button("Cancel checks",() => checkSpace.replaceChildren(),"download-button"));
+        },"download-button");
         const apply = button("Approve all file edits",() => run(async () => {
           const result = await call("dev_multi_apply",{edit_id:plan.edit_id,approved:true});
           status.textContent = result.detail;
           review.replaceChildren(element("p","Use the single-file syntax check controls to review and approve a check for each edited file."));
         }),"primary-button");
+        const runtime = developerRuntimeControls(() => call("dev_multi_runtime",{edit_id:plan.edit_id,approved:true}),run);
         review.replaceChildren(element("h2","Combined diff"),element("p",plan.files.join(", ")),
-          element("pre",plan.diff,"developer-code"),preview,apply,
-          button("Discard proposal",invalidate,"download-button"),frameSpace);
+          element("pre",plan.diff,"developer-code"),preview,runtime,check,apply,
+          button("Discard proposal",invalidate,"download-button"),frameSpace,checkSpace);
       }),"primary-button");
     review.replaceChildren(element("h2","Review combined context"),
       element("p","Estimated input: about " + context.input_tokens_estimate + " tokens. Output limit: " + context.output_token_limit + "."),
       element("pre",JSON.stringify({messages:context.messages,response_schema:context.response_schema},null,2),"developer-code"),send);
   }),"primary-button");
   panel.append(element("p","Select a small range in each file. The preview displays HTML and CSS only."),picks,add,fields,contextButton,status,review);
+  container.append(panel);
+}
+
+function openWorkspaceSequence(items,planner,project,source) {
+  if (get("workspace-sequence")) return;
+  const panel = element("aside",undefined,"agent-review workspace-sequence");
+  panel.id = "workspace-sequence";
+  panel.setAttribute("aria-label","Agent sequence");
+  const status = element("p",undefined,"analytics-status");
+  status.setAttribute("role","status");
+  const contents = element("div");
+  const definitions = () => JSON.stringify([savedQuestions,
+    localStorage.getItem(projectKey("querypilot.workflow.v1"))]);
+  const reviewedDefinitions = definitions();
+  let index = 0, running = false, stopped = false;
+  const close = button("Stop sequence",() => {
+    stopped = true;
+    if (!running) panel.remove();
+    else status.textContent = "Stopping after the current approved step…";
+  },"download-button");
+  panel.append(element("h2","Agent sequence"),status,contents,close);
+  document.body.append(panel);
+  function renderStep() {
+    contents.replaceChildren();
+    if (index === items.length) {
+      status.textContent = "All " + items.length + " steps finished. See Agent activity for individual results.";
+      close.textContent = "Close";
+      const naming = element("form",undefined,"workflow-fields");
+      const label = element("label","Recipe name");
+      const input = element("input");
+      input.maxLength = 70;
+      input.required = true;
+      label.append(input);
+      const save = element("button","Save workspace recipe","primary-button");
+      naming.append(label,save);
+      naming.onsubmit = event => {
+        event.preventDefault();
+        const name = input.value.trim();
+        if (!name) return;
+        try {
+          const recipes = readWorkspaceRecipes();
+          const existing = recipes.find(recipe => recipe.name.toLowerCase() === name.toLowerCase());
+          if (existing && !confirm("Replace the recipe “" + existing.name + "”?")) return;
+          if (!existing && recipes.length >= 20) throw new Error("This project already has 20 workspace recipes.");
+          const recipe = {id:existing?.id || crypto.randomUUID(),name,steps:workspaceRecipeSteps(items.map(item => item.step))};
+          writeWorkspaceRecipes([...recipes.filter(item => item !== existing),recipe]);
+          status.textContent = "Recipe saved. Open Agent → Workspace recipes to replay it.";
+          naming.remove();
+        } catch (error) { status.textContent = error.message; }
+      };
+      if (items.length >= 2 && items.length <= 3) contents.append(naming);
+      return;
+    }
+    const {step,changes} = items[index];
+    status.textContent = "Step " + (index+1) + " of " + items.length + " · " + step.section;
+    const approve = button("Approve step " + (index+1),async () => {
+      if (running || busy || document.querySelector("dialog[open]")) return;
+      if (project !== currentProject.id || source !== (dataset?.id || null) || reviewedDefinitions !== definitions()) {
+        status.textContent = "The project, dataset, or a saved definition changed. Review the workflow again.";
+        approve.disabled = true;
+        return;
+      }
+      let entry;
+      running = true;
+      approve.disabled = true;
+      try {
+        const [,execute] = prepareWorkspaceAction(step,planner);
+        entry = recordAgentAction(step.section,planner,changes);
+        await execute(entry);
+        if (!entry.patch) updateAgentAction(entry,"Completed");
+        index++;
+        if (!stopped) renderStep();
+      } catch (error) {
+        if (entry) updateAgentAction(entry,"Failed",error.message);
+        status.textContent = "Sequence stopped. " + error.message;
+        close.textContent = "Close";
+      } finally {
+        running = false;
+        if (stopped) panel.remove();
+      }
+    },"primary-button");
+    contents.append(agentChangeList(changes),approve);
+  }
+  renderStep();
+}
+
+function readWorkspaceRecipes() {
+  return JSON.parse(localStorage.getItem(projectKey("querypilot.workspaceRecipes.v1")) || "[]");
+}
+
+function writeWorkspaceRecipes(recipes) {
+  localStorage.setItem(projectKey("querypilot.workspaceRecipes.v1"),JSON.stringify(recipes));
+  get("workspace-recipes")?.refreshRecipes();
+}
+
+function mountWorkspaceRecipes(container) {
+  const panel = element("section",undefined,"agent-review");
+  panel.id = "workspace-recipes";
+  const status = element("p",undefined,"analytics-status");
+  status.setAttribute("role","status");
+  const saved = element("div");
+  const review = element("div");
+  panel.append(element("h2","Workspace recipes"),saved,status,review);
+  container.append(panel);
+  panel.refreshRecipes = () => {
+    saved.replaceChildren();
+    const recipes = readWorkspaceRecipes();
+    if (!recipes.length) saved.append(element("p","Complete an approved sequence to save it as a recipe."));
+    for (const recipe of recipes) {
+      saved.append(button("Review " + recipe.name, () => {
+        review.replaceChildren();
+        status.textContent = "";
+        try {
+          const project = currentProject.id, source = dataset?.id || null;
+          const planned = workspaceRecipeSteps(recipe.steps).map(step => {
+            const [description] = prepareWorkspaceAction(step,"offline");
+            return {step,changes:workspaceChanges(step,description)};
+          });
+          const list = element("ol");
+          for (const item of planned) {
+            const li = element("li",item.step.section);
+            li.append(agentChangeList(item.changes));
+            list.append(li);
+          }
+          review.append(element("h3",recipe.name),list,
+            button("Open recipe approvals", () => {
+              if (busy || get("workspace-sequence")) {
+                status.textContent = "Finish or close the current sequence first.";
+                return;
+              }
+              if (project !== currentProject.id || source !== (dataset?.id || null)) {
+                status.textContent = "The project or dataset changed. Review the recipe again.";
+                review.replaceChildren();
+                return;
+              }
+              openWorkspaceSequence(planned,"recipe",project,source);
+              review.replaceChildren();
+            },"primary-button"),
+            button("Cancel review", () => review.replaceChildren(),"download-button"));
+          status.textContent = "Validated against the current workspace. No model call was made.";
+        } catch (error) { status.textContent = error.message; }
+      },"download-button"));
+    }
+  };
+  panel.refreshRecipes();
+}
+
+function storyFact(chart) {
+  const {result} = chart;
+  if (!result?.rows?.length) return "This saved result has no matching rows.";
+  if (result.truncated) return "This result reached the preview limit. The evidence shows only the returned rows.";
+  if (chart.comparison) {
+    const largest = result.rows.filter(row => Number.isFinite(row[3]))
+      .sort((a,b) => Math.abs(b[3])-Math.abs(a[3]))[0];
+    if (largest) return String(largest[0]) + " had the largest observed change, " +
+      formatter.format(largest[3]) + " from the earlier to the current CSV.";
+    return "This comparison has no groups with a numeric change in both periods.";
+  }
+  if (result.rows.length === 1 && result.columns.length === 1 && Number.isFinite(result.rows[0][0])) {
+    return result.columns[0] + " was " + formatter.format(result.rows[0][0]) + " in the saved result.";
+  }
+  if (["bar","line","area","donut","treemap"].includes(chart.type) &&
+      result.columns.length === 2 && result.rows.every(row => Number.isFinite(row[1]))) {
+    const peak = result.rows.reduce((best,row) => row[1] > best[1] ? row : best);
+    return "The highest " + result.columns[1] + " in the saved result was " +
+      formatter.format(peak[1]) + " for " + String(peak[0] ?? "the missing group") + ".";
+  }
+  return result.rows.length + " rows are available in the supporting result.";
+}
+
+function openEvidenceStory() {
+  const charts = readReportCharts();
+  if (!charts.length) { notify("Pin a result before opening an evidence story."); return; }
+  const dialog = element("dialog");
+  dialog.setAttribute("aria-label","Evidence story");
+  const top = element("div",undefined,"panel-heading");
+  const report = element("main",undefined,"evidence-story");
+  const heading = reportTitle();
+  const intro = element("ol",undefined,"story-summary");
+  report.append(element("h1",heading),intro);
+  for (const [index,chart] of charts.entries()) {
+    const id = "story-evidence-" + index;
+    const item = element("li",storyFact(chart) + " ");
+    const anchor = element("a","See evidence");
+    anchor.href = "#" + id;
+    const section = element("section",undefined,"story-evidence");
+    section.id = id;
+    const wrap = element("div",undefined,"table-wrap");
+    wrap.append(dataTable(chart.result));
+    section.append(element("h2",chart.title),element("p",chart.source || "Saved result"),wrap);
+    if (chart.note) section.append(element("p",chart.note));
+    if (chart.sql) section.append(element("h3","SQL"),element("pre",chart.sql));
+    anchor.onclick = event => {
+      event.preventDefault();
+      section.scrollIntoView({block:"nearest"});
+      section.tabIndex = -1;
+      section.focus({preventScroll:true});
+    };
+    item.append(anchor);
+    intro.append(item);
+    report.append(section);
+  }
+  const exportStory = () => {
+    if (!confirm("Download a local HTML report containing the saved rows and SQL shown in this story?")) return;
+    const style = "body{font:16px system-ui;margin:2rem;max-width:72rem;color:#172032}section{margin:2rem 0}table{border-collapse:collapse}td,th{padding:.45rem;border:1px solid #d5d9e2;text-align:left}pre{white-space:pre-wrap;overflow-wrap:anywhere}li{margin:.55rem 0}";
+    const file = new Blob(["<!doctype html><html lang='en'><meta charset='utf-8'><title>QueryPilot evidence story</title><style>",
+      style,"</style><body>",report.outerHTML,"</body></html>"],{type:"text/html;charset=utf-8"});
+    const url = URL.createObjectURL(file);
+    const link = element("a");
+    link.href = url;
+    link.download = "querypilot-evidence-story.html";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url),1000);
+  };
+  top.append(element("h2","Evidence story"),button("Download HTML",exportStory,"download-button"),
+    button("Close",() => dialog.close(),"link-button"));
+  dialog.append(top,report);
+  dialog.addEventListener("close",() => dialog.remove(),{once:true});
+  document.body.append(dialog);
+  dialog.showModal();
+}
+
+function developerRuntimeControls(capture,run) {
+  const controls = element("section",undefined,"agent-review");
+  const review = element("div");
+  const reveal = button("Review isolated runtime preview", () => {
+    review.replaceChildren(element("p","Run proposed Python and JavaScript in the local QueryPilot preview container. "
+      + "It uses synthetic retail data, no network, no credentials, and a read-only source copy. "
+      + "It stops after capturing the Analytics screen. No edits are applied."),
+      button("Approve running proposed code",() => run(async () => {
+        review.replaceChildren(element("p","Waiting for the isolated backend and browser…"));
+        try {
+          const result = await capture();
+          const image = element("img",undefined,"developer-runtime-image");
+          image.alt = "Analytics screenshot from the isolated runtime using synthetic data";
+          image.src = result.path;
+          review.replaceChildren(element("p","The isolated backend returned synthetic data and JavaScript mounted Analytics."),image);
+        } catch (error) { review.textContent = error.message; }
+      }),"primary-button"),button("Cancel",() => review.replaceChildren(),"download-button"));
+  },"download-button");
+  controls.append(reveal,review);
+  return controls;
+}
+
+function mountWorkflowBuilder(container) {
+  const panel = element("details",undefined,"workflow-form agent-review");
+  panel.append(element("summary","Workflow builder"));
+  const key = projectKey("querypilot.workflowGraphs.v1");
+  const read = () => JSON.parse(localStorage.getItem(key) || "[]");
+  const types = {
+    profile_table:"Profile a table",create_chart:"Build a chart",run_saved_question:"Run a saved question",
+    run_saved_workflow:"Run the saved analyst workflow",simulate_revenue:"Run a revenue scenario"
+  };
+  const firstTable = dataset?.tables[0]?.name || "";
+  const initialArgs = {
+    profile_table:{target:firstTable},
+    create_chart:{target:firstTable,operation:"count",measure:"",group:"",chart:"bar",destination:"preview"},
+    run_saved_question:{target:""},run_saved_workflow:{},
+    simulate_revenue:{price:500,units:1000,price_change:10,volume_change:-5}
+  };
+  const editor = element("div",undefined,"builder-nodes");
+  const controls = element("div",undefined,"workflow-fields");
+  const status = element("p",undefined,"analytics-status");
+  const review = element("section",undefined,"agent-review");
+  review.hidden = true;
+  status.setAttribute("role","status");
+  const type = element("select");
+  type.replaceChildren(...Object.entries(types).map(([value,label]) => new Option(label,value)));
+  const stored = element("select");
+  const name = element("input");
+  name.maxLength = 70;
+  let nodes = [];
+  function labelled(label,input) {
+    const node = element("label",label);
+    node.append(input);
+    return node;
+  }
+  function refreshSaved(id = "") {
+    stored.replaceChildren(new Option("New workflow",""),...read().map(item => new Option(item.name,item.id)));
+    stored.value = id;
+  }
+  function invalidate() { review.hidden = true; status.textContent = ""; }
+  function redraw() {
+    editor.replaceChildren();
+    for (const [index,node] of nodes.entries()) {
+      const card = element("article",undefined,"builder-node");
+      card.append(element("h3",(index+1) + ". " + types[node.step.action]));
+      const fields = element("div",undefined,"workflow-fields");
+      const args = node.step.args;
+      for (const key of Object.keys(args)) {
+        let control;
+        const table = dataset?.tables.find(item => item.name === args.target);
+        let values;
+        if (node.step.action === "run_saved_question" && key === "target") values = savedQuestions.map(item => item.name);
+        else if (key === "target") values = (dataset?.tables || []).map(item => item.name);
+        else if (key === "operation") values = ["count","sum","average"];
+        else if (key === "group" || key === "measure") values = ["",...(table?.columns || []).map(item => item.name)];
+        else if (key === "chart") values = ["bar","line"];
+        else if (key === "destination") values = ["preview","publish"];
+        if (values) {
+          control = element("select");
+          const options = new Set(["",args[key],...values]);
+          control.append(...[...options].map(value => new Option(value || "Choose an option",value)));
+          control.value = args[key];
+        } else {
+          control = element("input");
+          control.type = "number";
+          control.step = "any";
+          control.value = args[key];
+        }
+        control.onchange = () => {
+          args[key] = values ? control.value : control.valueAsNumber;
+          invalidate();
+          if (key === "target") redraw();
+        };
+        fields.append(labelled(({target:"Target",group:"Group by",measure:"Measure",price:"Unit price",
+          units:"Units",price_change:"Price change (%)",volume_change:"Volume change (%)"})[key] || key,control));
+      }
+      card.append(fields);
+      if (nodes.length > 1) {
+        const dependencies = element("fieldset");
+        dependencies.append(element("legend","Run after"));
+        for (const [position,other] of nodes.entries()) {
+          if (other.id === node.id) continue;
+          const toggle = element("input");
+          toggle.type = "checkbox";
+          toggle.checked = node.after.includes(other.id);
+          toggle.onchange = () => {
+            node.after = toggle.checked ? [...node.after,other.id] : node.after.filter(id => id !== other.id);
+            invalidate();
+          };
+          dependencies.append(labelled((position+1)+". "+types[other.step.action],toggle));
+        }
+        card.append(dependencies);
+      }
+      card.append(button("Remove step",() => {
+        nodes = nodes.filter(item => item !== node);
+        for (const other of nodes) other.after = other.after.filter(id => id !== node.id);
+        invalidate();
+        redraw();
+      },"download-button"));
+      editor.append(card);
+    }
+    if (!nodes.length) editor.append(element("p","Add steps and choose their dependencies."));
+  }
+  stored.onchange = () => {
+    const item = read().find(workflow => workflow.id === stored.value);
+    nodes = item ? structuredClone(item.nodes) : [];
+    name.value = item?.name || "";
+    invalidate();
+    redraw();
+  };
+  controls.append(labelled("Saved workflow graph",stored),labelled("Workflow name",name),labelled("Step type",type));
+  const add = button("Add workflow step",() => {
+    if (nodes.length >= 10) { status.textContent = "A workflow can have up to ten steps."; return; }
+    nodes.push({id:crypto.randomUUID(),after:[],step:{action:type.value,args:{...initialArgs[type.value]}}});
+    invalidate();
+    redraw();
+  },"download-button");
+  const save = button("Save workflow graph",() => {
+    try {
+      workflowOrder(nodes);
+      const title = name.value.trim();
+      if (!title) throw new Error("Enter a workflow name.");
+      const items = read();
+      const existing = items.find(item => item.id === stored.value ||
+        item.name.toLowerCase() === title.toLowerCase());
+      if (existing && !confirm("Replace the saved workflow “"+existing.name+"”?")) return;
+      if (!existing && items.length >= 20) throw new Error("This project holds up to twenty workflow graphs.");
+      const graph = {id:existing?.id || crypto.randomUUID(),name:title,nodes};
+      localStorage.setItem(key,JSON.stringify([...items.filter(item => item !== existing),graph]));
+      refreshSaved(graph.id);
+      status.textContent = "Workflow graph saved locally.";
+    } catch (error) { status.textContent = error.message; }
+  },"download-button");
+  const preview = button("Review workflow run",() => {
+    try {
+      const project = currentProject.id, source = dataset?.id || null;
+      const planned = workflowOrder(nodes).map(({step}) => {
+        const [description] = prepareWorkspaceAction(step,"offline");
+        return {step,changes:workspaceChanges(step,description)};
+      });
+      const ordered = element("ol");
+      for (const item of planned) {
+        const line = element("li",item.step.section);
+        line.append(agentChangeList(item.changes));
+        ordered.append(line);
+      }
+      review.replaceChildren(element("h3","Execution order"),ordered,button("Open workflow approvals",() => {
+        if (busy || get("workspace-sequence")) { status.textContent = "Finish the active run first."; return; }
+        if (project !== currentProject.id || source !== (dataset?.id || null)) {
+          invalidate();
+          status.textContent = "The workspace changed. Review the workflow again.";
+          return;
+        }
+        openWorkspaceSequence(planned,"workflow",project,source);
+        review.hidden = true;
+      },"primary-button"),button("Cancel review",invalidate,"download-button"));
+      review.hidden = false;
+      status.textContent = "Each step needs approval. Dependencies order steps within the active dataset.";
+    } catch (error) {
+      review.hidden = true;
+      status.textContent = error.message;
+    }
+  },"primary-button");
+  panel.append(element("p","Build a dependency graph of local actions. Steps run on the active dataset in dependency order."),
+    controls,add,save,preview,status,editor,review);
+  refreshSaved();
+  redraw();
   container.append(panel);
 }

@@ -17,26 +17,61 @@ from urllib.request import Request, urlopen
 
 from app import Handler, Workspace
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 ORIGIN = "https://github.com/Sutharsan-TP/QueryPilot"
 RELEASE_API = "https://api.github.com/repos/Sutharsan-TP/QueryPilot/releases/latest"
 INSTALLER = "QueryPilot-Setup.exe"
 PORT = 47865  # Keep the WebView storage origin stable across launches.
 
 
-def latest_update():
-    request = Request(RELEASE_API, headers={"User-Agent": "QueryPilot", "Accept": "application/vnd.github+json"})
+def windows_update_transport():
+    return os.name == "nt" and getattr(sys, "frozen", False)
+
+
+def windows_fetch(url, destination, limit, timeout):
+    """Use the OS-managed HTTPS client in the packaged Windows app."""
+    system_root = Path(os.environ["SystemRoot"])
+    # A 32-bit process on 64-bit Windows may need Sysnative to reach system curl.
+    curl = next((system_root / folder / "curl.exe" for folder in ("Sysnative", "System32")
+                 if (system_root / folder / "curl.exe").is_file()), None)
+    if curl is None:
+        raise ValueError("Windows curl is unavailable. Download the installer from GitHub Releases.")
     try:
-        with urlopen(request, timeout=12) as response:
-            release = json.loads(response.read(2_000_000))
-    except HTTPError as error:
-        if error.code == 404:
-            return None
-        raise
+        result = subprocess.run(
+            [str(curl), "--disable", "--fail", "--silent", "--location", "--max-redirs", "4",
+             "--proto", "=https", "--proto-redir", "=https", "--connect-timeout", "8",
+             "--max-time", str(timeout), "--max-filesize", str(limit), "--user-agent", "QueryPilot",
+             "--output", str(destination), "--", url],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=timeout+3,
+            creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0), shell=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError("The Windows update connection failed. Try again or use GitHub Releases.") from error
+    if result.returncode:
+        raise ValueError(f"Windows could not fetch the update from GitHub (curl code {result.returncode}). "
+                         "Try again or use GitHub Releases.")
+    if not destination.is_file() or destination.stat().st_size > limit:
+        raise ValueError("The update response exceeded the supported size.")
+
+
+def latest_update(current_version=None):
+    if windows_update_transport():
+        with tempfile.TemporaryDirectory(prefix="querypilot-release-") as directory:
+            metadata = Path(directory) / "release.json"
+            windows_fetch(RELEASE_API,metadata,2_000_000,18)
+            release = json.loads(metadata.read_bytes())
+    else:
+        request = Request(RELEASE_API, headers={"User-Agent": "QueryPilot", "Accept": "application/vnd.github+json"})
+        try:
+            with urlopen(request, timeout=12) as response:
+                release = json.loads(response.read(2_000_000))
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
     tag = release.get("tag_name", "")
     if not re.fullmatch(r"v\d{1,6}\.\d{1,6}\.\d{1,6}", tag):
         return None
-    if tuple(map(int, tag[1:].split("."))) <= tuple(map(int, VERSION.split("."))):
+    if tuple(map(int, tag[1:].split("."))) <= tuple(map(int, (current_version or VERSION).split("."))):
         return None
     url = f"{ORIGIN}/releases/download/{tag}/{INSTALLER}"
     for asset in release.get("assets", []):
@@ -52,13 +87,21 @@ def download_installer(url, installer, digest):
     try:
         checksum = hashlib.sha256()
         size = 0
-        with urlopen(url, timeout=20) as response, partial.open("wb") as output:
-            while chunk := response.read(256 * 1024):
-                size += len(chunk)
-                if size > 150 * 1024 * 1024:
-                    raise ValueError("The installer exceeds the supported size.")
-                checksum.update(chunk)
-                output.write(chunk)
+        limit = 150 * 1024 * 1024
+        if windows_update_transport():
+            windows_fetch(url,partial,limit,60)
+            with partial.open("rb") as downloaded:
+                while chunk := downloaded.read(256 * 1024):
+                    checksum.update(chunk)
+                    size += len(chunk)
+        else:
+            with urlopen(url, timeout=20) as response, partial.open("wb") as output:
+                while chunk := response.read(256 * 1024):
+                    size += len(chunk)
+                    if size > limit:
+                        raise ValueError("The installer exceeds the supported size.")
+                    checksum.update(chunk)
+                    output.write(chunk)
         if not size or checksum.hexdigest() != digest:
             raise ValueError("Incomplete or invalid download. Retry the update.")
         partial.replace(installer)
@@ -116,6 +159,18 @@ class DesktopHandler(Handler):
 
 
 def main():
+    if len(sys.argv) in (3, 4) and sys.argv[1] == "--verify-update-transport":
+        # Release verification exercises the packaged transport without launching Setup.
+        with Path(sys.argv[2]).open("x",encoding="utf-8") as report:
+            try:
+                baseline = sys.argv[3] if len(sys.argv) == 4 else "0.0.0"
+                tag,url,digest = latest_update(current_version=baseline)
+                with tempfile.TemporaryDirectory(prefix="querypilot-update-probe-") as directory:
+                    download_installer(url,Path(directory)/INSTALLER,digest)
+                json.dump({"installed":VERSION,"detected":tag,"verified_download":True},report)
+            except Exception as error:
+                json.dump({"installed":VERSION,"error":str(error)},report)
+        return
     if "--verify-bundle" in sys.argv:
         from app import STATIC
         for asset in ("index.html", "ui.js", "styles.css", "period.mjs", "agent_history.mjs"):

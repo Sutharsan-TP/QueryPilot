@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from database import execute, quote, validate, MAX_UPLOAD, QueryError, PolicyError, health, ingest, open_csv, preview
 from investigations import investigate
-from developer_mode import DEV_COMMANDS, FILES as DEV_FILES, checkout, dispatch_dev, developer_preview
+from developer_mode import DEV_COMMANDS, FILES as DEV_FILES, checkout, dispatch_dev, developer_preview, runtime_image
 from metrics import metric_plan
 from local_commands import (
     COMMAND, PLAN_COMPARISON, RUN_COMPARISON, comparison_files, csv_to_report,
@@ -160,6 +160,15 @@ class Handler(BaseHTTPRequestHandler):
             self.error(403, "Use the local QueryPilot address.")
             return
         url = urlsplit(self.path)
+        if url.path.startswith("/developer-runtime/"):
+            try:
+                content = runtime_image(url.path.rsplit("/",1)[-1],self.workspace.developer_plans)
+            except ValueError as error:
+                self.error(404,str(error))
+                return
+            self.headers_for(200,"image/png",len(content))
+            self.wfile.write(content)
+            return
         if url.path.startswith("/developer-preview/"):
             try:
                 content = developer_preview(url.path.rsplit("/",1)[-1], self.workspace.developer_plans).encode("utf-8")

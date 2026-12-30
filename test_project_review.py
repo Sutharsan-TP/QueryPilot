@@ -231,7 +231,7 @@ class ProjectTests(unittest.TestCase):
         source = self.root / "app.py"
         source.write_bytes(b"VALUE = 1\r\n")
         plans = {}
-        with patch.dict("os.environ",{"QUERYPILOT_DEV_ROOT": str(self.root)}), patch(
+        with patch.dict("os.environ",{"QUERYPILOT_DEV_ROOT": str(self.root), "LOCALAPPDATA": str(self.root / "profile")}), patch(
             "developer_mode.ollama_json",return_value='{"replacement":"VALUE = 2","summary":"Change value"}'
         ):
             read = dispatch_dev({"command":"dev_read","file":"app.py"},plans)
@@ -268,14 +268,14 @@ class ProjectTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 dispatch_dev({"command":"dev_read","file":"../secret"},plans)
 
-            undo = dispatch_dev({"command":"dev_undo_preview","file":"app.py"},plans)
+            undo = dispatch_dev({"command":"dev_undo_preview","file":"app.py"},{})
             self.assertIn("+VALUE = 1",undo["diff"])
             restore = {"command":"dev_undo","file":"app.py","version":undo["version"],"approved":True}
             source.write_bytes(b"VALUE = 4\r\n")
             with self.assertRaises(ValueError):
                 dispatch_dev(restore,plans)
             source.write_bytes(b"VALUE = 2\r\n")
-            dispatch_dev(restore,plans)
+            dispatch_dev(restore,{})
             self.assertEqual(source.read_bytes(),b"VALUE = 1\r\n")
 
     def test_multi_file_developer_review_preview_and_apply(self):
@@ -298,7 +298,7 @@ class ProjectTests(unittest.TestCase):
             {"file":"web/index.html","replacement":'<main><h1 onload="danger()">After</h1><script>danger()</script></main>'},
             {"file":"web/styles.css","replacement":"h1 { color: blue; }"},
         ]}
-        with patch.dict("os.environ",{"QUERYPILOT_DEV_ROOT":str(self.root)}), patch(
+        with patch.dict("os.environ",{"QUERYPILOT_DEV_ROOT":str(self.root), "LOCALAPPDATA":str(self.root / "profile")}), patch(
             "developer_mode.gemini_json",return_value=json.dumps(proposal)
         ) as planner:
             context = dispatch_dev(request,plans)
@@ -313,8 +313,24 @@ class ProjectTests(unittest.TestCase):
             apply = {"command":"dev_multi_apply","edit_id":review["edit_id"]}
             with self.assertRaises(ValueError):
                 dispatch_dev(apply,plans)
+            checks = {"command":"dev_multi_check","edit_id":review["edit_id"]}
+            with self.assertRaises(ValueError):
+                dispatch_dev(checks,plans)
+            self.assertTrue(all(item["status"] == "skipped" for item in
+                                dispatch_dev({**checks,"approved":True},plans)["checks"]))
+            runtime = {"command":"dev_multi_runtime","edit_id":review["edit_id"]}
+            with patch("developer_mode.run_preview",return_value=b"\x89PNG\r\n\x1a\n") as runner:
+                with self.assertRaises(ValueError):
+                    dispatch_dev(runtime,plans)
+                runner.assert_not_called()
+                shot = dispatch_dev({**runtime,"approved":True},plans)
+                self.assertTrue(shot["path"].startswith("/developer-runtime/"))
+                self.assertEqual(runner.call_args.args[1]["web/index.html"][0],before_html)
+                self.assertEqual(html.read_bytes(),before_html)
             preview = developer_preview(review["edit_id"],plans)
             self.assertIn("<h1>After</h1>",preview)
+            self.assertIn("Expand sample details",preview)
+            self.assertIn("type='range'",preview)
             self.assertIn("color: blue",preview)
             self.assertNotIn("danger()",preview)
             self.assertEqual(css.read_bytes(),before_css)
@@ -327,7 +343,7 @@ class ProjectTests(unittest.TestCase):
             self.assertIn(b"After",html.read_bytes())
             self.assertIn(b"blue",css.read_bytes())
 
-        with patch.dict("os.environ",{"QUERYPILOT_DEV_ROOT":str(self.root)}), patch(
+        with patch.dict("os.environ",{"QUERYPILOT_DEV_ROOT":str(self.root), "LOCALAPPDATA":str(self.root / "profile")}), patch(
             "developer_mode.ollama_json",return_value=json.dumps(proposal)
         ):
             html.write_bytes(before_html)
@@ -337,3 +353,68 @@ class ProjectTests(unittest.TestCase):
             local_plan = dispatch_dev({**request,"command":"dev_multi_plan",
                                        "context_id":local_context["context_id"]},plans)
             self.assertEqual(local_plan["status"],"review")
+
+    def test_sequence_restricts_steps_to_local_workspace_actions(self):
+        from local_commands import workspace_action
+
+        workspace = Workspace(self.root, None)
+        prompt = {"planner":"ollama","question":"Profile sales then show a chart", "sequence":True}
+        steps = [{"command":"profile_table","target":"sales"},
+                 {"command":"create_chart","target":"sales","operation":"sum","measure":"revenue",
+                  "group":"region","chart":"bar","destination":"publish"}]
+        with patch("local_commands.ollama_json",return_value=json.dumps({"steps":steps})):
+            result = workspace_action(prompt,workspace.dataset)
+        self.assertEqual([step["action"] for step in result["steps"]],["profile_table","create_chart"])
+        with patch("local_commands.gemini_json",return_value=json.dumps({"steps":[
+                steps[0],{"command":"create_project","target":"New"}]})):
+            blocked = workspace_action({**prompt,"planner":"gemini"},workspace.dataset)
+        self.assertEqual(blocked["status"],"clarification")
+
+    def test_csv_comparison_uses_reviewed_cleaning_on_both_copies(self):
+        from local_commands import comparison_files, plan_comparison, run_comparison
+
+        def csv(name, data):
+            return {"name":name,"data":base64.b64encode(data.encode()).decode()}
+
+        request = {"question":"Compare total revenue by region","trim":True,
+                   "baseline":csv("before.csv","region,revenue\n North ,10\n"),
+                   "current":csv("after.csv","region,revenue\nNorth,20\n")}
+        plan, snapshot = plan_comparison(request,self.root)
+        self.assertTrue(plan["trim"])
+        result = run_comparison(comparison_files(request),snapshot,self.root,lambda *_:None)
+        self.assertEqual(result["baseline"]["rows"],[["North",10]])
+        self.assertEqual(result["current"]["rows"],[["North",20]])
+
+    def test_runtime_uses_a_local_image_and_isolates_the_source_mount(self):
+        from runtime_preview import container_args
+
+        args = container_args(["docker","--host","local-engine"],"querypilot-preview-test",self.root)
+        self.assertEqual(args[args.index("--pull")+1],"never")
+        self.assertEqual(args[args.index("--network")+1],"none")
+        self.assertEqual(args[args.index("--cap-drop")+1],"ALL")
+        self.assertEqual(args[args.index("--user")+1],"65534:65534")
+        self.assertIn("--read-only",args)
+        self.assertTrue(args[args.index("--mount")+1].endswith("target=/preview,readonly"))
+        self.assertNotIn("--privileged",args)
+        self.assertNotIn("--env",args)
+
+    def test_packaged_update_transport_keeps_version_and_digest_checks(self):
+        import desktop
+
+        target = self.root / "test-setup.exe"
+        digest = hashlib.sha256(b"release").hexdigest()
+        asset = desktop.ORIGIN + "/releases/download/v9.0.0/" + desktop.INSTALLER
+        metadata = {"tag_name":"v9.0.0", "assets":[
+            {"browser_download_url":asset,"digest":"sha256:"+digest}]}
+
+        def fetch(url, destination, limit, timeout):
+            destination.write_bytes(json.dumps(metadata).encode() if url == desktop.RELEASE_API else b"release")
+
+        with patch("desktop.windows_update_transport",return_value=True), patch("desktop.windows_fetch",side_effect=fetch):
+            self.assertIsNone(desktop.latest_update("9.0.0"))
+            self.assertEqual(desktop.latest_update("0.4.0"),("v9.0.0",asset,digest))
+            with self.assertRaises(ValueError):
+                desktop.download_installer(asset,target,"0"*64)
+            self.assertFalse(target.exists())
+            desktop.download_installer(asset,target,digest)
+            self.assertEqual(target.read_bytes(),b"release")

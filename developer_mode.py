@@ -1,6 +1,7 @@
 """Opt-in, bounded source editing for a local QueryPilot checkout."""
 
 import ast
+import base64
 import difflib
 import hashlib
 import json
@@ -15,11 +16,12 @@ from time import monotonic
 from uuid import uuid4
 
 from planner import ProviderError, gemini_json, ollama_json
+from runtime_preview import run_preview
 
 FILES = ("app.py", "database.py", "desktop.py", "local_commands.py", "planner.py",
          "workflow.py", "web/index.html", "web/ui.js", "web/styles.css", "web/agent_history.mjs",
          "web/period.mjs")
-DEV_COMMANDS = ("dev_read", "dev_context", "dev_plan", "dev_apply", "dev_check", "dev_undo_preview", "dev_undo", "dev_multi_context", "dev_multi_plan", "dev_multi_preview", "dev_multi_apply")
+DEV_COMMANDS = ("dev_read", "dev_context", "dev_plan", "dev_apply", "dev_check", "dev_undo_preview", "dev_undo", "dev_multi_context", "dev_multi_plan", "dev_multi_preview", "dev_multi_apply", "dev_multi_check", "dev_multi_runtime", "dev_runtime")
 MAX_SOURCE = 512 * 1024
 
 
@@ -44,6 +46,43 @@ def source_file(root, name):
 
 def fingerprint(raw):
     return hashlib.sha256(raw).hexdigest()
+
+
+def undo_path(root, name):
+    profile = Path(os.environ["LOCALAPPDATA"]) if os.environ.get("LOCALAPPDATA") else Path.home() / ".local" / "share"
+    return profile / "QueryPilot" / "developer-undo" / fingerprint(os.fsencode(root)) / (fingerprint(name.encode()) + ".json")
+
+
+def read_undo(root, name, target):
+    path = undo_path(root, name)
+    try:
+        if path.stat().st_size > MAX_SOURCE * 2:
+            return None
+        record = json.loads(path.read_text(encoding="utf-8"))
+        before = base64.b64decode(record["before"], validate=True)
+        after = record["after"]
+        if len(before) > MAX_SOURCE or not isinstance(after, str):
+            return None
+        return target, after, before
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def save_undo(root, name, before, after):
+    path = undo_path(root, name)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        body = json.dumps({"before":base64.b64encode(before).decode("ascii"), "after":fingerprint(after)})
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as handle:
+            stage = Path(handle.name)
+            try:
+                handle.write(body)
+                handle.close()
+                stage.replace(path)
+            finally:
+                stage.unlink(missing_ok=True)
+    except OSError as error:
+        raise ValueError("Could not save local recovery data. Check the QueryPilot profile directory.") from error
 
 
 def prepare_context(payload, raw):
@@ -124,8 +163,7 @@ def dispatch_dev(payload, plans):
         return dispatch_multi(payload, root, plans)
     target = source_file(root,payload.get("file"))
     raw = target.read_bytes()
-    undo_key = "undo:" + payload["file"]
-    undo = plans.get(undo_key)
+    undo = read_undo(root,payload["file"],target) if command in ("dev_read","dev_undo_preview","dev_undo") else None
     if command == "dev_read":
         return {"source":raw.decode("utf-8"),"version":fingerprint(raw),"has_undo":undo is not None}
     if command in ("dev_context", "dev_plan"):
@@ -145,7 +183,10 @@ def dispatch_dev(payload, plans):
         if payload.get("approved") is not True or payload.get("version") != version:
             raise ValueError("Review and approve the undo diff before restoring.")
         replace_source(root,payload["file"],target,raw,before)
-        del plans[undo_key]
+        try:
+            undo_path(root,payload["file"]).unlink(missing_ok=True)
+        except OSError:
+            pass  # The previous fingerprint no longer matches the restored file.
         return {"status":"undone","detail":"Restored the source from before the last Developer Mode edit."}
     if payload.get("approved") is not True:
         raise ValueError("Explicit approval is required.")
@@ -174,10 +215,12 @@ def dispatch_dev(payload, plans):
     if not plan or plan[0] < monotonic() or target != plan[1] or fingerprint(raw) != plan[2]:
         raise ValueError("The edit expired or the file changed. Review a fresh diff.")
     _, _, _, updated, offset, expected = plan
+    if command == "dev_runtime":
+        return capture_runtime(root,{payload["file"]:(raw,updated)},plans)
     if raw[offset:offset + len(expected)] != expected:
         raise ValueError("The selected source no longer matches the reviewed patch.")
+    save_undo(root,payload["file"],raw,updated)
     replace_source(root,payload["file"],target,raw,updated)
-    plans[undo_key] = (target,fingerprint(updated),raw)
     del plans[key]
     return {"status":"applied","detail":"Applied the reviewed diff to " + payload["file"] + "."}
 
@@ -290,8 +333,18 @@ def dispatch_multi(payload,root,plans):
     key,changes = multi_plan(root,plans,payload.get("edit_id"))
     if command == "dev_multi_preview":
         return {"path":"/developer-preview/"+key}
+    if command == "dev_multi_runtime":
+        if payload.get("approved") is not True:
+            raise ValueError("Approve the isolated runtime before running proposed code.")
+        return capture_runtime(root,changes,plans)
+    if command == "dev_multi_check":
+        if payload.get("approved") is not True:
+            raise ValueError("Approve syntax checks of the temporary proposed files.")
+        return {"checks":check_proposed_sources(changes)}
     if payload.get("approved") is not True:
         raise ValueError("Approve the combined diff before writing files.")
+    for name,(before,after) in changes.items():
+        save_undo(root,name,before,after)
     written = []
     try:
         for name,(before,after) in changes.items():
@@ -307,8 +360,6 @@ def dispatch_multi(payload,root,plans):
                 recovery.append(name)
         message = ("Check these files manually: " + ", ".join(recovery)) if recovery else "Earlier writes were rolled back."
         raise ValueError("Could not complete the combined edit. " + message) from error
-    for name,(before,after) in changes.items():
-        plans["undo:"+name] = (source_file(root,name),fingerprint(after),before)
     del plans["multi:"+key]
     return {"status":"applied","detail":"Applied the reviewed diff to " + ", ".join(written) + "."}
 
@@ -327,7 +378,7 @@ class PreviewMarkup(HTMLParser):
     tags = frozenset("main header footer article section nav aside div span p h1 h2 h3 h4 h5 h6 ul ol li "
                      "table thead tbody tr th td details summary strong em small code pre button label "
                      "input select option textarea figure figcaption hr br".split())
-    attributes = frozenset("id class title type role name placeholder value colspan rowspan".split())
+    attributes = frozenset("id class title type role name placeholder value colspan rowspan open min max step checked selected disabled for".split())
     hidden = frozenset(("head","script","style","template","noscript","iframe","object","svg"))
 
     def __init__(self):
@@ -340,8 +391,9 @@ class PreviewMarkup(HTMLParser):
             self.blocked.append(tag)
         if self.blocked or tag not in self.tags:
             return
-        clean = "".join(f' {name}="{escape(value,quote=True)}"' for name,value in attrs
-                        if value is not None and name in self.attributes)
+        clean = "".join(f' {name}="{escape(value or "",quote=True)}"' for name,value in attrs
+                        if name in self.attributes and not (tag == "input" and name == "type" and
+                            (value or "").lower() in ("file","password","image","submit")))
         self.parts.append(f"<{tag}{clean}>")
 
     def handle_endtag(self,tag):
@@ -368,5 +420,58 @@ def developer_preview(key, plans):
     parser = PreviewMarkup()
     parser.feed(proposed["web/index.html"])
     css = proposed["web/styles.css"].replace("<","\\3c ")
-    return ("<!doctype html><html lang='en'><meta charset='utf-8'><title>Static Developer Mode preview</title>"
-            "<style>"+css+"</style><body>"+"".join(parser.parts)+"</body></html>")
+    demo = ("<section class='workflow-form'><h2>Interactive style preview</h2>"
+            "<p>Sample controls. Source scripts are disabled.</p>"
+            "<details><summary>Expand sample details</summary><p>Preview spacing, focus and theme.</p></details>"
+            "<label>Sample filter <select><option>All regions</option><option>North</option></select></label>"
+            "<label>Sample volume <input type='range' min='0' max='100' value='40'></label>"
+            "<label><input type='checkbox'> Compare with earlier period</label></section>")
+    return ("<!doctype html><html lang='en'><meta charset='utf-8'><title>Interactive style preview</title>"
+            "<style>"+css+"</style><body>"+demo+"".join(parser.parts)+"</body></html>")
+
+def check_proposed_sources(changes):
+    results = []
+    with tempfile.TemporaryDirectory(prefix="querypilot-syntax-") as folder:
+        for index,(name,(_,after)) in enumerate(changes.items()):
+            suffix = Path(name).suffix
+            state, detail = "skipped", "No syntax checker configured for this file type."
+            if suffix == ".py":
+                state, detail = "passed", "Python parsed the proposal without running source code."
+                try:
+                    ast.parse(after.decode("utf-8"),filename=name)
+                except SyntaxError as error:
+                    state, detail = "failed", f"Line {error.lineno}: {error.msg}"
+            elif suffix in (".js",".mjs"):
+                node = shutil.which("node")
+                if node:
+                    # .mjs preserves module parsing for the browser's module scripts even outside the checkout.
+                    candidate = Path(folder) / f"source-{index}.mjs"
+                    candidate.write_bytes(after)
+                    try:
+                        check = subprocess.run([node,"--check",str(candidate)],shell=False,
+                                               cwd=folder,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
+                                               timeout=10,env={key:value for key,value in os.environ.items()
+                                                               if key.upper() != "NODE_OPTIONS"})
+                        state = "passed" if check.returncode == 0 else "failed"
+                        detail = check.stdout.decode("utf-8",errors="replace")[:3000] or "JavaScript syntax check passed."
+                    except (OSError,subprocess.TimeoutExpired):
+                        state,detail = "failed","The JavaScript check could not complete."
+                else:
+                    detail = "Node.js is unavailable on this device."
+            results.append({"file":name,"status":state,"detail":detail})
+    return results
+
+def capture_runtime(root,changes,plans):
+    image = run_preview(root,changes,FILES)
+    key = uuid4().hex
+    for entry in [item for item in plans if item.startswith("runtime:")]:
+        del plans[entry]
+    plans["runtime:"+key] = (monotonic()+600,image)
+    return {"path":"/developer-runtime/"+key}
+
+
+def runtime_image(key,plans):
+    record = plans.get("runtime:"+key)
+    if not record or record[0]<monotonic() or checkout() is None:
+        raise ValueError("The runtime preview expired.")
+    return record[1]
